@@ -239,18 +239,26 @@ def _interests_from_kinds(kinds: str) -> list[str]:
 
 
 def _source_url_from_detail(detail: dict[str, Any], xid: str) -> str:
-    wiki = detail.get("wikipedia")
-    if isinstance(wiki, str) and wiki.strip():
-        return wiki.strip()
+    # Prefer non-Wikipedia citations; Wikipedia is a fallback so places are never dropped.
+    official = detail.get("url")
+    if isinstance(official, str) and official.strip().startswith("http"):
+        return official.strip()
     sources = detail.get("sources") or {}
     if isinstance(sources, dict):
-        for key in ("wikipedia", "wikidata", "osm"):
+        for key in ("osm", "wikidata"):
             val = sources.get(key)
             if isinstance(val, str) and val.startswith("http"):
                 return val
     otm = detail.get("otm")
     if isinstance(otm, str) and otm.strip():
         return otm.strip()
+    wiki = detail.get("wikipedia")
+    if isinstance(wiki, str) and wiki.strip():
+        return wiki.strip()
+    if isinstance(sources, dict):
+        wiki_src = sources.get("wikipedia")
+        if isinstance(wiki_src, str) and wiki_src.startswith("http"):
+            return wiki_src
     return f"https://opentripmap.com/en/card/{xid}"
 
 

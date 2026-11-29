@@ -10,7 +10,7 @@ When the user asks to plan or revise a multi-day trip with preferences, budget, 
 4. Call `attractions_subagent` with interests and `transit_friendly_only=true` when transportation is `no_car` (delegates to OpenTripMap live or the Boston places fixture).
 5. Draft a day-by-day outline from subagent/tool results only — do not invent venues, hours, or prices. Align days to the resolved trip dates.
 6. Check rough cost totals against `budget_usd` (do not invent prices).
-7. Cite `source_url` for each recommended place. Label fixtures/synthetic records.
+7. Cite `source_url` for each recommended place. Prefer non-Wikipedia citations when available (official site, tourism board, Maps/listing pages, OpenTripMap hours, ticket vendors). Wikipedia is fine to confirm a place exists and match interests — still recommend Wiki-only places rather than skipping them — but do not treat it as authoritative for hours, prices, or open/closed status; say those details are unverified and must be confirmed on a trusted source. Label fixtures/synthetic records.
 8. If constraints conflict (e.g., no-car + car-only hike), flag the conflict using subagent `conflicts` / notes and offer alternatives.
 
 ## Notes
