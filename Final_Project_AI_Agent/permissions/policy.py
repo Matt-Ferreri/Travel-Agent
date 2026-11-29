@@ -4,9 +4,11 @@ from dataclasses import dataclass
 ALLOWED_READ_TOOLS = {
     "weather_subagent",
     "attractions_subagent",
+    "transit_subagent",
     "get_weather",
     "mcp_get_weather",
     "lookup_places",
+    "plan_transit_route",
 }
 APPROVAL_REQUIRED = {
     "save_itinerary",

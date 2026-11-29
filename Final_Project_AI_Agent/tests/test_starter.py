@@ -8,11 +8,12 @@ from pathlib import Path
 os.environ.setdefault("AGENT_MODE", "demo")
 os.environ.setdefault("WEATHER_MODE", "fixture")
 os.environ["PLACES_MODE"] = "fixture"
+os.environ["TRANSIT_MODE"] = "fixture"
 
 from agent import run_agent, format_execution_tree
 from permissions.policy import check_tool
 from memory.store import load_profile, save_profile
-from tools.registry import lookup_places, get_weather, execute_tool, _resolve_city_coords
+from tools.registry import lookup_places, get_weather, execute_tool, plan_transit_route, _resolve_city_coords
 from skills.loader import select_skill_for_prompt, list_skills
 from mcp_integration.client import list_mcp_tools
 from utils.dates import resolve_trip_dates, upcoming_weekend
@@ -24,12 +25,14 @@ class TravelBaselineTests(unittest.TestCase):
         self.assertEqual(result["stopped_reason"], "completed")
         self.assertTrue(result.get("trace_id"))
         tools = [e["tool"] for e in result["trace"] if e.get("event") == "tool_call"]
-        self.assertEqual(tools, ["weather_subagent", "attractions_subagent"])
+        self.assertEqual(tools, ["weather_subagent", "attractions_subagent", "transit_subagent"])
         self.assertIn("demo-mode", result["answer"].lower())
+        self.assertIn("transit", result["answer"].lower())
         skill_events = [e for e in result["trace"] if e.get("event") == "skill_invoke"]
         self.assertEqual(len(skill_events), 1)
         self.assertEqual(skill_events[0]["skill"], "itinerary_planning")
         self.assertIn("weather_subagent", result["execution_tree"])
+        self.assertIn("transit_subagent", result["execution_tree"])
         date_event = next(e for e in result["trace"] if e.get("event") == "date_resolve")
         self.assertEqual(date_event["status"], "resolved")
         self.assertEqual(date_event["output_summary"]["source"], "weekend")
@@ -59,6 +62,15 @@ class TravelBaselineTests(unittest.TestCase):
         self.assertEqual(weather_result.get("subagent"), "weather")
         self.assertIn("mcp", (weather_result.get("weather") or {}))
         self.assertEqual((weather_result.get("daily") or {}).get("time"), [sat.isoformat(), sun.isoformat()])
+        transit = next(
+            e
+            for e in result["trace"]
+            if e.get("event") == "tool_call" and e.get("tool") == "transit_subagent"
+        )
+        self.assertEqual(transit["status"], "ok")
+        transit_result = transit.get("result") or {}
+        self.assertEqual(transit_result.get("subagent"), "transit")
+        self.assertGreater(transit_result.get("count", 0), 0)
 
     def test_resolve_weekend_and_explicit_dates(self):
         wednesday = date(2026, 11, 25)
@@ -156,8 +168,10 @@ class TravelBaselineTests(unittest.TestCase):
         self.assertEqual(check_tool("get_weather").status, "allowed")
         self.assertEqual(check_tool("mcp_get_weather").status, "allowed")
         self.assertEqual(check_tool("lookup_places").status, "allowed")
+        self.assertEqual(check_tool("plan_transit_route").status, "allowed")
         self.assertEqual(check_tool("weather_subagent").status, "allowed")
         self.assertEqual(check_tool("attractions_subagent").status, "allowed")
+        self.assertEqual(check_tool("transit_subagent").status, "allowed")
 
     def test_skill_loader(self):
         self.assertIn("itinerary_planning", list_skills())
@@ -232,6 +246,49 @@ class TravelBaselineTests(unittest.TestCase):
         self.assertEqual(places.get("status"), "ok")
         self.assertGreater(places.get("count", 0), 0)
         self.assertEqual(places["steps"][0]["tool"], "lookup_places")
+
+    def test_plan_transit_fixture_reachable_and_unreachable(self):
+        mfa = plan_transit_route(
+            from_lat=42.3601,
+            from_lon=-71.0589,
+            to_lat=42.3394,
+            to_lon=-71.0942,
+            destination_name="Museum of Fine Arts, Boston",
+        )
+        self.assertTrue(mfa.get("ok"))
+        self.assertTrue(mfa.get("is_fixture"))
+        self.assertTrue(mfa.get("reachable"))
+        self.assertGreater(mfa.get("duration_sec") or 0, 0)
+
+        blue_hills = plan_transit_route(
+            from_lat=42.3601,
+            from_lon=-71.0589,
+            to_lat=42.2123,
+            to_lon=-71.0856,
+            destination_name="Blue Hills Reservation overlook hike",
+        )
+        self.assertTrue(blue_hills.get("ok"))
+        self.assertTrue(blue_hills.get("is_fixture"))
+        self.assertFalse(blue_hills.get("reachable"))
+
+    def test_transit_subagent(self):
+        transit = execute_tool(
+            "transit_subagent",
+            {
+                "city": "Boston",
+                "destinations": [
+                    {"name": "Museum of Fine Arts, Boston", "lat": 42.3394, "lon": -71.0942},
+                    {"name": "Blue Hills Reservation overlook hike", "lat": 42.2123, "lon": -71.0856},
+                ],
+            },
+        )
+        self.assertEqual(transit.get("subagent"), "transit")
+        self.assertEqual(transit.get("status"), "ok")
+        self.assertEqual(transit.get("count"), 2)
+        by_name = {r["destination"]: r for r in transit.get("routes") or []}
+        self.assertTrue(by_name["Museum of Fine Arts, Boston"].get("reachable"))
+        self.assertFalse(by_name["Blue Hills Reservation overlook hike"].get("reachable"))
+        self.assertTrue(any("Blue Hills" in c for c in transit.get("conflicts") or []))
 
     def test_block_unauthorized_model_tool_call(self):
         class RogueModel:

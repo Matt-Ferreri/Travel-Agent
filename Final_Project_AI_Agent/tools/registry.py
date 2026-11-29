@@ -1,7 +1,8 @@
-"""Travel tools: live/fixture weather + OpenTripMap / local places lookup."""
+"""Travel tools: live/fixture weather + OpenTripMap / local places + Transitous routing."""
 from __future__ import annotations
 
 import json
+import math
 import os
 import urllib.error
 import urllib.parse
@@ -13,9 +14,19 @@ from typing import Any
 DATA_DIR = Path(__file__).resolve().parent.parent / "data"
 PLACES_FILE = DATA_DIR / "processed" / "places.json"
 WEATHER_FIXTURE = DATA_DIR / "raw" / "open_meteo_boston_sample.json"
+TRANSIT_FIXTURE = DATA_DIR / "raw" / "transitous_boston_sample.json"
 
 OTM_BASE = "https://api.opentripmap.com/0.1/en/places"
 OTM_USER_AGENT = "TravelAgent-M2/1.0"
+TRANSIT_USER_AGENT = "TravelAgent-M2/1.0 (+https://github.com/; course project)"
+TRANSITOUS_PLAN_URL = "https://api.transitous.org/api/v6/plan"
+TRANSIT_ATTRIBUTION = (
+    "Transit routing via Transitous (https://transitous.org/); "
+    "data sources: https://transitous.org/sources/; © OpenStreetMap contributors"
+)
+# Match fixture OD pairs within ~1.1 km.
+_FIXTURE_COORD_TOLERANCE_DEG = 0.01
+_MAX_ITINERARIES = 2
 
 CITY_COORDS = {
     "boston": (42.3601, -71.0589),
@@ -110,6 +121,88 @@ _PLACES_PARAMS = {
     "additionalProperties": False,
 }
 
+_TRANSIT_ROUTE_PARAMS = {
+    "type": "object",
+    "properties": {
+        "from_lat": {"type": "number", "description": "Origin latitude"},
+        "from_lon": {"type": "number", "description": "Origin longitude"},
+        "to_lat": {"type": "number", "description": "Destination latitude"},
+        "to_lon": {"type": "number", "description": "Destination longitude"},
+        "depart_time": {
+            "type": "string",
+            "description": "Optional ISO-8601 departure time (Transitous live mode)",
+        },
+        "max_transfers": {
+            "type": "integer",
+            "description": "Optional max transfers (live mode)",
+            "minimum": 0,
+            "maximum": 8,
+        },
+        "destination_name": {
+            "type": "string",
+            "description": "Optional label for the destination (logs / fixture matching)",
+        },
+    },
+    "required": ["from_lat", "from_lon", "to_lat", "to_lon"],
+    "additionalProperties": False,
+}
+
+_TRANSIT_SUBAGENT_PARAMS = {
+    "type": "object",
+    "properties": {
+        "city": {
+            "type": "string",
+            "description": "City used as default origin (geocoded city center)",
+        },
+        "destinations": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "name": {"type": "string"},
+                    "lat": {"type": "number"},
+                    "lon": {"type": "number"},
+                },
+                "required": ["lat", "lon"],
+                "additionalProperties": True,
+            },
+            "description": (
+                "Places to validate from city center. If omitted, looks up places "
+                "via city + interests (capped)."
+            ),
+        },
+        "interests": {
+            "type": "array",
+            "items": {"type": "string"},
+            "description": "Used when destinations are omitted to look up places",
+        },
+        "transit_friendly_only": {
+            "type": "boolean",
+            "description": "When looking up places, filter to transit_friendly only",
+        },
+        "max_destinations": {
+            "type": "integer",
+            "description": "Cap how many destinations to validate (default 5)",
+            "minimum": 1,
+            "maximum": 8,
+        },
+        "from_lat": {"type": "number", "description": "Override origin latitude"},
+        "from_lon": {"type": "number", "description": "Override origin longitude"},
+        "depart_time": {
+            "type": "string",
+            "description": "Optional ISO-8601 departure time",
+        },
+        "max_transfers": {
+            "type": "integer",
+            "description": "Optional max transfers",
+            "minimum": 0,
+            "maximum": 8,
+        },
+    },
+    "required": ["city"],
+    "additionalProperties": False,
+}
+
 # Exposed to the main LLM only (keeps Groq/OpenAI request payloads smaller).
 # Low-level tools remain callable via execute_tool from subagents/tests.
 TOOL_SCHEMAS = [
@@ -133,6 +226,19 @@ TOOL_SCHEMAS = [
                 "(OpenTripMap live or local fixture), sources, notes, and conflicts."
             ),
             "parameters": _PLACES_PARAMS,
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "transit_subagent",
+            "description": (
+                "Public-transit logistics subagent. Validates reachability and travel time "
+                "from the city center (or from_lat/from_lon) to listed destinations via "
+                "Transitous (live) or a Boston fixture. Use when transportation is no_car "
+                "or transit_ok; pass lat/lon from attractions results when available."
+            ),
+            "parameters": _TRANSIT_SUBAGENT_PARAMS,
         },
     },
 ]
@@ -638,6 +744,329 @@ def _normalize_interests(raw: Any) -> list[str]:
     return interests
 
 
+def _coord_close(a_lat: float, a_lon: float, b_lat: float, b_lon: float, tol: float = _FIXTURE_COORD_TOLERANCE_DEG) -> bool:
+    return abs(a_lat - b_lat) <= tol and abs(a_lon - b_lon) <= tol
+
+
+def _haversine_m(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
+    r = 6371000.0
+    p1, p2 = math.radians(lat1), math.radians(lat2)
+    dp = math.radians(lat2 - lat1)
+    dl = math.radians(lon2 - lon1)
+    a = math.sin(dp / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ** 2
+    return 2 * r * math.asin(math.sqrt(a))
+
+
+def _compact_leg(leg: dict[str, Any]) -> dict[str, Any]:
+    mode = str(leg.get("mode") or leg.get("transportMode") or "UNKNOWN").upper()
+    route = leg.get("route") or leg.get("routeShortName") or leg.get("displayName")
+    if isinstance(route, dict):
+        route = route.get("shortName") or route.get("name") or route.get("displayName")
+    from_place = leg.get("from") or {}
+    to_place = leg.get("to") or {}
+    from_name = from_place.get("name") if isinstance(from_place, dict) else from_place
+    to_name = to_place.get("name") if isinstance(to_place, dict) else to_place
+    duration = leg.get("duration_sec")
+    if duration is None:
+        duration = leg.get("duration")
+    try:
+        duration_sec = int(duration) if duration is not None else None
+    except (TypeError, ValueError):
+        duration_sec = None
+    return {
+        "mode": mode,
+        "route": route,
+        "from": from_name,
+        "to": to_name,
+        "duration_sec": duration_sec,
+    }
+
+
+def _normalize_itinerary(itin: dict[str, Any]) -> dict[str, Any]:
+    legs_raw = itin.get("legs") or []
+    legs = [_compact_leg(leg) for leg in legs_raw if isinstance(leg, dict)]
+    duration = itin.get("duration_sec", itin.get("duration"))
+    try:
+        duration_sec = int(duration) if duration is not None else None
+    except (TypeError, ValueError):
+        duration_sec = None
+    transfers = itin.get("transfers")
+    if transfers is None:
+        transit_legs = [leg for leg in legs if leg.get("mode") not in {"WALK", "BIKE", "CAR", "FLEX"}]
+        transfers = max(0, len(transit_legs) - 1) if transit_legs else 0
+    return {
+        "duration_sec": duration_sec,
+        "transfers": int(transfers) if transfers is not None else 0,
+        "legs": legs,
+    }
+
+
+def _route_result(
+    *,
+    ok: bool,
+    reachable: bool,
+    from_lat: float,
+    from_lon: float,
+    to_lat: float,
+    to_lon: float,
+    mode: str,
+    itineraries: list[dict[str, Any]],
+    source: str,
+    attribution: str,
+    is_fixture: bool,
+    destination_name: str | None = None,
+    note: str | None = None,
+    error: str | None = None,
+    walk_only: bool = False,
+) -> dict[str, Any]:
+    best = itineraries[0] if itineraries else None
+    return {
+        "ok": ok,
+        "reachable": reachable,
+        "walk_only": walk_only,
+        "from": {"lat": from_lat, "lon": from_lon},
+        "to": {
+            "lat": to_lat,
+            "lon": to_lon,
+            **({"name": destination_name} if destination_name else {}),
+        },
+        "duration_sec": (best or {}).get("duration_sec"),
+        "transfers": (best or {}).get("transfers"),
+        "itineraries": itineraries[:_MAX_ITINERARIES],
+        "legs": (best or {}).get("legs") or [],
+        "mode": mode,
+        "is_fixture": is_fixture,
+        "source": source,
+        "attribution": attribution,
+        "destination_name": destination_name,
+        "note": note,
+        "error": error,
+    }
+
+
+def _plan_transit_fixture(
+    from_lat: float,
+    from_lon: float,
+    to_lat: float,
+    to_lon: float,
+    destination_name: str | None = None,
+) -> dict[str, Any]:
+    fixture = json.loads(TRANSIT_FIXTURE.read_text(encoding="utf-8"))
+    routes = fixture.get("routes") or []
+    best: dict[str, Any] | None = None
+    best_dist = float("inf")
+    for route in routes:
+        if not isinstance(route, dict):
+            continue
+        dest = route.get("to") or {}
+        origin = route.get("from") or {}
+        try:
+            d_lat, d_lon = float(dest["lat"]), float(dest["lon"])
+            o_lat, o_lon = float(origin["lat"]), float(origin["lon"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if not _coord_close(from_lat, from_lon, o_lat, o_lon):
+            continue
+        dist = _haversine_m(to_lat, to_lon, d_lat, d_lon)
+        name_hit = False
+        if destination_name and dest.get("name"):
+            name_hit = destination_name.strip().lower() in str(dest.get("name")).lower()
+        if dist < best_dist or (name_hit and dist < best_dist + 500):
+            best_dist = dist
+            best = route
+
+    if best is None or best_dist > 1500:
+        # Offline fixture coverage is sparse: do not fail closed on missing OD pairs
+        # (that would spam false conflicts). Live Transitous validates for real.
+        crow_m = _haversine_m(from_lat, from_lon, to_lat, to_lon)
+        assumed_sec = int(max(300, crow_m / 1.2))  # rough transit+walk estimate
+        return _route_result(
+            ok=True,
+            reachable=True,
+            from_lat=from_lat,
+            from_lon=from_lon,
+            to_lat=to_lat,
+            to_lon=to_lon,
+            mode="fixture",
+            itineraries=[
+                {
+                    "duration_sec": assumed_sec,
+                    "transfers": 0,
+                    "legs": [
+                        {
+                            "mode": "TRANSIT",
+                            "route": "fixture-assumed",
+                            "from": "origin",
+                            "to": destination_name or "destination",
+                            "duration_sec": assumed_sec,
+                        }
+                    ],
+                }
+            ],
+            source=str(TRANSIT_FIXTURE),
+            attribution=str(fixture.get("attribution") or TRANSIT_ATTRIBUTION),
+            is_fixture=True,
+            destination_name=destination_name,
+            note=(
+                "No exact OD pair in the Boston transit fixture; assumed reachable for offline demo. "
+                "Set TRANSIT_MODE=live for Transitous validation."
+            ),
+        )
+
+    reachable = bool(best.get("reachable"))
+    itineraries: list[dict[str, Any]] = []
+    if reachable:
+        itineraries.append(
+            {
+                "duration_sec": best.get("duration_sec"),
+                "transfers": best.get("transfers") or 0,
+                "legs": [
+                    _compact_leg(leg) if isinstance(leg, dict) else leg
+                    for leg in (best.get("legs") or [])
+                ],
+            }
+        )
+    legs = itineraries[0]["legs"] if itineraries else []
+    walk_only = bool(legs) and all(str(leg.get("mode", "")).upper() == "WALK" for leg in legs)
+    return _route_result(
+        ok=True,
+        reachable=reachable,
+        from_lat=from_lat,
+        from_lon=from_lon,
+        to_lat=to_lat,
+        to_lon=to_lon,
+        mode="fixture",
+        itineraries=itineraries,
+        source=str(TRANSIT_FIXTURE),
+        attribution=str(fixture.get("attribution") or TRANSIT_ATTRIBUTION),
+        is_fixture=True,
+        destination_name=destination_name or (best.get("to") or {}).get("name"),
+        note=best.get("note"),
+        walk_only=walk_only and reachable,
+    )
+
+
+def _plan_transit_live(
+    from_lat: float,
+    from_lon: float,
+    to_lat: float,
+    to_lon: float,
+    depart_time: str | None = None,
+    max_transfers: int | None = None,
+    destination_name: str | None = None,
+) -> dict[str, Any]:
+    params: dict[str, Any] = {
+        "fromPlace": f"{from_lat},{from_lon}",
+        "toPlace": f"{to_lat},{to_lon}",
+        "detailedTransfers": "false",
+        "numItineraries": str(_MAX_ITINERARIES),
+    }
+    if depart_time:
+        params["time"] = str(depart_time)
+    if max_transfers is not None:
+        params["maxTransfers"] = int(max_transfers)
+    url = f"{TRANSITOUS_PLAN_URL}?{urllib.parse.urlencode(params)}"
+    request = urllib.request.Request(
+        url,
+        method="GET",
+        headers={"User-Agent": TRANSIT_USER_AGENT, "Accept": "application/json"},
+    )
+    with urllib.request.urlopen(request, timeout=25) as resp:
+        payload = json.loads(resp.read().decode("utf-8"))
+
+    raw_itins = list(payload.get("itineraries") or []) if isinstance(payload, dict) else []
+    itineraries = [_normalize_itinerary(itin) for itin in raw_itins if isinstance(itin, dict)]
+    itineraries = [itin for itin in itineraries if itin.get("duration_sec") is not None or itin.get("legs")]
+
+    # Prefer itineraries that include a transit leg; fall back to walk-only.
+    transit_itins = [
+        itin
+        for itin in itineraries
+        if any(str(leg.get("mode", "")).upper() not in {"WALK", "BIKE", "CAR", "FLEX"} for leg in itin.get("legs") or [])
+    ]
+    chosen = transit_itins or itineraries
+    walk_only = bool(chosen) and not transit_itins
+    crow_m = _haversine_m(from_lat, from_lon, to_lat, to_lon)
+    # Long walk-only legs are treated as not practically transit-reachable.
+    reachable = bool(chosen) and not (walk_only and crow_m > 2000)
+
+    return _route_result(
+        ok=True,
+        reachable=reachable,
+        from_lat=from_lat,
+        from_lon=from_lon,
+        to_lat=to_lat,
+        to_lon=to_lon,
+        mode="live",
+        itineraries=chosen[:_MAX_ITINERARIES],
+        source="Transitous",
+        attribution=TRANSIT_ATTRIBUTION,
+        is_fixture=False,
+        destination_name=destination_name,
+        note=(
+            "Live Transitous MOTIS plan. Verify schedules before travel."
+            + (" Walk-only result beyond 2 km — flag for no-car travelers." if walk_only and crow_m > 2000 else "")
+            + (" Walk-only short hop." if walk_only and crow_m <= 2000 else "")
+        ),
+        walk_only=walk_only,
+    )
+
+
+def plan_transit_route(
+    from_lat: float,
+    from_lon: float,
+    to_lat: float,
+    to_lon: float,
+    depart_time: str | None = None,
+    max_transfers: int | None = None,
+    destination_name: str | None = None,
+) -> dict[str, Any]:
+    """Plan a public-transit route (Transitous live or Boston fixture)."""
+    try:
+        from_lat_f = float(from_lat)
+        from_lon_f = float(from_lon)
+        to_lat_f = float(to_lat)
+        to_lon_f = float(to_lon)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("from_lat, from_lon, to_lat, to_lon must be numbers") from exc
+
+    mode = os.getenv("TRANSIT_MODE", "fixture").lower()
+    if mode != "live":
+        return _plan_transit_fixture(
+            from_lat_f,
+            from_lon_f,
+            to_lat_f,
+            to_lon_f,
+            destination_name=destination_name,
+        )
+
+    try:
+        return _plan_transit_live(
+            from_lat_f,
+            from_lon_f,
+            to_lat_f,
+            to_lon_f,
+            depart_time=depart_time,
+            max_transfers=max_transfers,
+            destination_name=destination_name,
+        )
+    except (urllib.error.URLError, TimeoutError, ValueError, KeyError, TypeError, json.JSONDecodeError) as exc:
+        fallback = _plan_transit_fixture(
+            from_lat_f,
+            from_lon_f,
+            to_lat_f,
+            to_lon_f,
+            destination_name=destination_name,
+        )
+        fallback["mode"] = "fixture_fallback"
+        fallback["error"] = f"Live Transitous failed: {exc}"
+        fallback["note"] = (
+            f"Transitous live plan failed ({exc}). "
+            + str(fallback.get("note") or "Using Boston transit fixture.")
+        )
+        return fallback
+
+
 def execute_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
     if name == "weather_subagent":
         from subagents.weather_agent import run_weather_subagent
@@ -657,6 +1086,20 @@ def execute_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
             interests=_normalize_interests(args.get("interests")),
             transit_friendly_only=bool(args.get("transit_friendly_only", False)),
             include_synthetic=bool(args.get("include_synthetic", False)),
+        )
+    if name == "transit_subagent":
+        from subagents.transit_agent import run_transit_subagent
+
+        return run_transit_subagent(
+            city=str(args.get("city", "")),
+            destinations=args.get("destinations"),
+            interests=_normalize_interests(args.get("interests")),
+            transit_friendly_only=bool(args.get("transit_friendly_only", False)),
+            max_destinations=int(args.get("max_destinations") or 5),
+            from_lat=args.get("from_lat"),
+            from_lon=args.get("from_lon"),
+            depart_time=args.get("depart_time"),
+            max_transfers=args.get("max_transfers"),
         )
     if name == "mcp_get_weather":
         from mcp_integration.client import call_mcp_weather
@@ -682,4 +1125,16 @@ def execute_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
             transit_friendly_only=bool(args.get("transit_friendly_only", False)),
             include_synthetic=bool(args.get("include_synthetic", False)),
         )
+    if name == "plan_transit_route":
+        max_transfers = args.get("max_transfers")
+        return plan_transit_route(
+            from_lat=float(args["from_lat"]),
+            from_lon=float(args["from_lon"]),
+            to_lat=float(args["to_lat"]),
+            to_lon=float(args["to_lon"]),
+            depart_time=args.get("depart_time"),
+            max_transfers=int(max_transfers) if max_transfers is not None else None,
+            destination_name=args.get("destination_name"),
+        )
     raise ValueError(f"Unknown tool: {name}")
+

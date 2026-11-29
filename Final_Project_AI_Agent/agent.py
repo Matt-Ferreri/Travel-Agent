@@ -37,6 +37,21 @@ def _apply_resolved_dates(
     return updated
 
 
+def _apply_transport_prefs(
+    tool_name: str,
+    arguments: dict[str, Any],
+    context: dict[str, Any],
+) -> dict[str, Any]:
+    """When profile says no_car, force transit_friendly_only on place/transit tools."""
+    if str(context.get("transportation") or "").strip().lower() != "no_car":
+        return arguments
+    if tool_name not in {"attractions_subagent", "lookup_places", "transit_subagent"}:
+        return arguments
+    updated = dict(arguments)
+    updated["transit_friendly_only"] = True
+    return updated
+
+
 def run_agent(prompt: str, profile: dict | None = None, model: Any = None, max_steps: int | None = None) -> dict:
     """Return {answer, trace, stopped_reason, trace_id, duration_ms, execution_tree}; bounded tool calls."""
     model = model or get_model()
@@ -188,6 +203,8 @@ def run_agent(prompt: str, profile: dict | None = None, model: Any = None, max_s
                     if name == "weather_subagent"
                     else "subagents.attractions_agent"
                     if name == "attractions_subagent"
+                    else "subagents.transit_agent"
+                    if name == "transit_subagent"
                     else "mcp_integration.client"
                     if name.startswith("mcp_")
                     else "tools.registry"
@@ -206,6 +223,7 @@ def run_agent(prompt: str, profile: dict | None = None, model: Any = None, max_s
                     if not isinstance(arguments, dict):
                         raise ValueError("tool arguments must be an object")
                     arguments = _apply_resolved_dates(name, arguments, date_resolution)
+                    arguments = _apply_transport_prefs(name, arguments, context)
                     record["input_summary"] = {k: arguments[k] for k in list(arguments)[:8]}
                     result = execute_tool(name, arguments)
                     record["status"] = "ok"
@@ -335,6 +353,8 @@ def _compact_tool_observation(result: dict[str, Any], max_places: int = 8) -> di
                     "name": place.get("name"),
                     "city": place.get("city"),
                     "category": place.get("category"),
+                    "lat": place.get("lat"),
+                    "lon": place.get("lon"),
                     "estimated_cost_usd": place.get("estimated_cost_usd"),
                     "hours": place.get("hours"),
                     "transit_friendly": place.get("transit_friendly"),
@@ -355,6 +375,38 @@ def _compact_tool_observation(result: dict[str, Any], max_places: int = 8) -> di
             "sources": (result.get("sources") or [])[:max_places],
             "conflicts": result.get("conflicts") or [],
             "notes": (result.get("notes") or "")[:400],
+            "error": result.get("error"),
+            "tool_used": result.get("tool_used"),
+        }
+
+    if result.get("subagent") == "transit" or "routes" in result:
+        routes_out = []
+        for route in list(result.get("routes") or [])[:max_places]:
+            if not isinstance(route, dict):
+                continue
+            routes_out.append(
+                {
+                    "destination": route.get("destination"),
+                    "reachable": route.get("reachable"),
+                    "walk_only": route.get("walk_only"),
+                    "duration_sec": route.get("duration_sec"),
+                    "transfers": route.get("transfers"),
+                    "legs": (route.get("legs") or [])[:4],
+                    "mode": route.get("mode"),
+                    "note": (route.get("note") or "")[:160],
+                }
+            )
+        return {
+            "subagent": "transit",
+            "status": result.get("status", "ok"),
+            "city": result.get("city"),
+            "count": result.get("count", len(routes_out)),
+            "reachable_count": result.get("reachable_count"),
+            "origin": result.get("origin"),
+            "routes": routes_out,
+            "conflicts": result.get("conflicts") or [],
+            "notes": (result.get("notes") or "")[:400],
+            "attribution": result.get("attribution"),
             "error": result.get("error"),
             "tool_used": result.get("tool_used"),
         }
@@ -390,6 +442,9 @@ def _summarize_result(result: dict[str, Any]) -> dict[str, Any]:
             summary["inner_tools"] = [s.get("tool") for s in result["steps"]]
     if "places" in result:
         summary["place_count"] = result.get("count")
+    if "routes" in result:
+        summary["route_count"] = result.get("count")
+        summary["reachable_count"] = result.get("reachable_count")
     weather_block = result.get("weather") if isinstance(result.get("weather"), dict) else result
     if isinstance(weather_block, dict) and (weather_block.get("daily") or result.get("daily")):
         summary["weather_mode"] = weather_block.get("mode") or result.get("mode")

@@ -12,7 +12,10 @@ SYSTEM_PROMPT = (
     "(upcoming Saturday–Sunday); ask if still unclear. "
     "Pass start_date and end_date into weather_subagent. "
     "Use weather_subagent for forecasts and attractions_subagent for tourism sites. "
-    "Never invent attractions, hours, ticket URLs, or weather. "
+    "When transportation is no_car or transit_ok, call transit_subagent after attractions "
+    "to validate public-transit reachability and travel times; use those results to order days "
+    "and flag unreachable stops. Pass destination lat/lon when available. "
+    "Never invent attractions, hours, ticket URLs, weather, or transit routes. "
     "If a place is missing from tool results, say so. "
     "Prefer transit-friendly options when the profile says no_car. "
     "Cite source_url fields. Prefer non-Wikipedia sources when available "
@@ -20,6 +23,7 @@ SYSTEM_PROMPT = (
     "Wikipedia may confirm a place exists and match interests — still recommend Wiki-only places "
     "rather than skipping them — but do not treat Wikipedia as authoritative for hours, prices, "
     "or open/closed status; say those details are unverified and must be confirmed on a trusted source. "
+    "Credit Transitous / OpenStreetMap when citing transit routes. "
     "Label fixture/sample data clearly. "
     "Refuse booking, payments, and email sends. Stay in travel-planning scope."
 )
@@ -90,13 +94,33 @@ class DemoModel:
                 weather_args["start_date"] = date_resolution.start_date.isoformat()
                 weather_args["end_date"] = date_resolution.end_date.isoformat()
             targets.append(("weather_subagent", weather_args))
+        no_car = "no_car" in user_text or "no car" in user_text
+        # Profile JSON is injected above the request; honor transportation preference too.
+        profile_transit = (
+            '"transportation": "no_car"' in raw_user
+            or '"transportation": "transit_ok"' in raw_user
+        )
+        wants_transit = wants_plan and (no_car or profile_transit or "transit" in user_text)
+
         if wants_places:
             args: dict[str, Any] = {
                 "city": city,
                 "interests": ["museums", "outdoors", "kids"],
-                "transit_friendly_only": "no_car" in user_text or "no car" in user_text,
+                "transit_friendly_only": no_car or '"transportation": "no_car"' in raw_user,
             }
             targets.append(("attractions_subagent", args))
+        if wants_transit:
+            targets.append(
+                (
+                    "transit_subagent",
+                    {
+                        "city": city,
+                        "interests": ["museums", "outdoors", "kids"],
+                        "transit_friendly_only": no_car or '"transportation": "no_car"' in raw_user,
+                        "max_destinations": 5,
+                    },
+                )
+            )
 
         pending = [(n, a) for n, a in targets if n not in called]
         if pending:
@@ -143,6 +167,19 @@ class DemoModel:
                             f"(~${place.get('estimated_cost_usd')}) "
                             f"{place.get('source_url')}"
                         )
+                routes = data.get("routes")
+                if isinstance(routes, list) and data.get("subagent") == "transit":
+                    lines.append(
+                        f"- Transit subagent validated: {data.get('reachable_count', 0)}/"
+                        f"{data.get('count', len(routes))} reachable from {data.get('city', city)}"
+                    )
+                    for route in routes[:5]:
+                        status = "reachable" if route.get("reachable") else "not reachable"
+                        dur = route.get("duration_sec")
+                        dur_txt = f", ~{int(dur) // 60} min" if isinstance(dur, int) else ""
+                        lines.append(f"  - {route.get('destination')}: {status}{dur_txt}")
+                    if data.get("attribution"):
+                        lines.append(f"- Transit attribution: {data.get('attribution')}")
                 if data.get("conflicts"):
                     lines.append(f"- Conflicts: {'; '.join(data['conflicts'])}")
             lines.append("For Milestone 2 grading, set AGENT_MODE=openai and capture a real LLM trace.")
@@ -150,7 +187,7 @@ class DemoModel:
 
         return {
             "content": (
-                "Demo mode supports travel weather/places questions via subagents. "
+                "Demo mode supports travel weather/places/transit questions via subagents. "
                 "Try: 'Plan a Boston weekend with museums and outdoors, no car.' "
                 "For a real LLM baseline, set AGENT_MODE=openai and OPENAI_API_KEY."
             ),

@@ -1,0 +1,189 @@
+{
+  "source": "fixture",
+  "attribution": "Offline Boston transit fixture for reproducible tests (not live Transitous). Live mode uses https://transitous.org/ with OpenStreetMap data.",
+  "origin_default": {
+    "lat": 42.3601,
+    "lon": -71.0589,
+    "label": "Boston city center"
+  },
+  "routes": [
+    {
+      "id": "center-to-mfa",
+      "from": {"lat": 42.3601, "lon": -71.0589, "name": "Boston city center"},
+      "to": {"lat": 42.3394, "lon": -71.0942, "name": "Museum of Fine Arts, Boston"},
+      "reachable": true,
+      "duration_sec": 1680,
+      "transfers": 0,
+      "legs": [
+        {
+          "mode": "WALK",
+          "route": null,
+          "from": "Boston city center",
+          "to": "Museum of Fine Arts / Huntington Ave",
+          "duration_sec": 240
+        },
+        {
+          "mode": "SUBWAY",
+          "route": "Green Line E",
+          "from": "Park Street",
+          "to": "Museum of Fine Arts",
+          "duration_sec": 1200
+        },
+        {
+          "mode": "WALK",
+          "route": null,
+          "from": "Museum of Fine Arts",
+          "to": "Museum of Fine Arts, Boston",
+          "duration_sec": 240
+        }
+      ],
+      "note": "Typical MBTA Green Line trip to MFA."
+    },
+    {
+      "id": "center-to-childrens",
+      "from": {"lat": 42.3601, "lon": -71.0589, "name": "Boston city center"},
+      "to": {"lat": 42.3518, "lon": -71.0498, "name": "Boston Children's Museum"},
+      "reachable": true,
+      "duration_sec": 900,
+      "transfers": 0,
+      "legs": [
+        {
+          "mode": "WALK",
+          "route": null,
+          "from": "Boston city center",
+          "to": "Boston Children's Museum",
+          "duration_sec": 900
+        }
+      ],
+      "note": "Walkable from downtown / waterfront."
+    },
+    {
+      "id": "center-to-common",
+      "from": {"lat": 42.3601, "lon": -71.0589, "name": "Boston city center"},
+      "to": {"lat": 42.3551, "lon": -71.0656, "name": "Boston Common & Public Garden"},
+      "reachable": true,
+      "duration_sec": 480,
+      "transfers": 0,
+      "legs": [
+        {
+          "mode": "WALK",
+          "route": null,
+          "from": "Boston city center",
+          "to": "Boston Common & Public Garden",
+          "duration_sec": 480
+        }
+      ],
+      "note": "Short walk from downtown."
+    },
+    {
+      "id": "center-to-science",
+      "from": {"lat": 42.3601, "lon": -71.0589, "name": "Boston city center"},
+      "to": {"lat": 42.3678, "lon": -71.0707, "name": "Museum of Science"},
+      "reachable": true,
+      "duration_sec": 1200,
+      "transfers": 0,
+      "legs": [
+        {
+          "mode": "SUBWAY",
+          "route": "Green Line",
+          "from": "Park Street",
+          "to": "Science Park",
+          "duration_sec": 900
+        },
+        {
+          "mode": "WALK",
+          "route": null,
+          "from": "Science Park",
+          "to": "Museum of Science",
+          "duration_sec": 300
+        }
+      ],
+      "note": "Green Line to Science Park."
+    },
+    {
+      "id": "center-to-aquarium",
+      "from": {"lat": 42.3601, "lon": -71.0589, "name": "Boston city center"},
+      "to": {"lat": 42.3591, "lon": -71.0498, "name": "New England Aquarium"},
+      "reachable": true,
+      "duration_sec": 720,
+      "transfers": 0,
+      "legs": [
+        {
+          "mode": "WALK",
+          "route": null,
+          "from": "Boston city center",
+          "to": "New England Aquarium",
+          "duration_sec": 720
+        }
+      ],
+      "note": "Walkable waterfront destination."
+    },
+    {
+      "id": "center-to-harvard",
+      "from": {"lat": 42.3601, "lon": -71.0589, "name": "Boston city center"},
+      "to": {"lat": 42.3736, "lon": -71.1097, "name": "Harvard Square / Cambridge"},
+      "reachable": true,
+      "duration_sec": 1500,
+      "transfers": 0,
+      "legs": [
+        {
+          "mode": "SUBWAY",
+          "route": "Red Line",
+          "from": "Park Street",
+          "to": "Harvard",
+          "duration_sec": 1200
+        },
+        {
+          "mode": "WALK",
+          "route": null,
+          "from": "Harvard",
+          "to": "Harvard Square",
+          "duration_sec": 300
+        }
+      ],
+      "note": "Red Line to Cambridge."
+    },
+    {
+      "id": "center-to-arnold",
+      "from": {"lat": 42.3601, "lon": -71.0589, "name": "Boston city center"},
+      "to": {"lat": 42.3076, "lon": -71.1205, "name": "Arnold Arboretum"},
+      "reachable": true,
+      "duration_sec": 2400,
+      "transfers": 1,
+      "legs": [
+        {
+          "mode": "SUBWAY",
+          "route": "Orange Line",
+          "from": "Downtown Crossing",
+          "to": "Forest Hills",
+          "duration_sec": 1500
+        },
+        {
+          "mode": "BUS",
+          "route": "39",
+          "from": "Forest Hills",
+          "to": "Arnold Arboretum",
+          "duration_sec": 600
+        },
+        {
+          "mode": "WALK",
+          "route": null,
+          "from": "Bus stop",
+          "to": "Arnold Arboretum",
+          "duration_sec": 300
+        }
+      ],
+      "note": "Transit-reachable outdoor site."
+    },
+    {
+      "id": "center-to-blue-hills",
+      "from": {"lat": 42.3601, "lon": -71.0589, "name": "Boston city center"},
+      "to": {"lat": 42.2123, "lon": -71.0856, "name": "Blue Hills Reservation overlook hike"},
+      "reachable": false,
+      "duration_sec": null,
+      "transfers": null,
+      "legs": [],
+      "note": "No practical public-transit itinerary in fixture; typically car-oriented for no-car travelers."
+    }
+  ]
+}
