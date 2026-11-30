@@ -241,6 +241,77 @@ TOOL_SCHEMAS = [
             "parameters": _TRANSIT_SUBAGENT_PARAMS,
         },
     },
+
+    {
+        "type": "function",
+        "function": {
+            "name": "validate_budget",
+            "description": (
+                "Calculate known travel expenses and compare them with "
+                "the user's trip budget. Use after selecting attractions "
+                "and estimating trip costs. Report missing prices."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "attractions": {
+                        "type": "array",
+                        "description": "Attractions selected for the itinerary.",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "name": {"type": "string"},
+                                "estimated_cost_usd": {
+                                    "type": ["number", "null"]
+                                },
+                                "child_cost_usd": {
+                                    "type": ["number", "null"]
+                                }
+                            },
+                            "required": ["name", "estimated_cost_usd"]
+                        }
+                    },
+                    "budget_usd": {
+                        "type": "number",
+                        "description": "Total trip budget in USD."
+                    },
+                    "adults": {
+                        "type": "integer",
+                        "default": 1
+                    },
+                    "children": {
+                        "type": "integer",
+                        "default": 0
+                    },
+                    "transportation_usd": {
+                        "type": ["number", "null"],
+                        "description": (
+                            "Estimated total in USD. Use null when unknown; "
+                            "use 0 only when confirmed free."
+                        )
+                    },
+                    "food_usd": {
+                        "type": ["number", "null"],
+                        "description": (
+                            "Estimated total in USD. Use null when unknown; "
+                            "use 0 only when confirmed free."
+                        )
+                    },
+                    "accommodation_usd": {
+                        "type": ["number", "null"],
+                        "description": (
+                            "Estimated total in USD. Use null when unknown; "
+                            "use 0 only when confirmed free."
+                        )
+                    }
+                },
+                "required": ["attractions", "budget_usd"],
+                "additionalProperties": False
+            }
+        }
+    },
+
+    {'type': 'function', 'function': {'name': 'validate_schedule', 'description': 'Validate a proposed travel itinerary for overlapping activities, invalid visit times, and opening-hour violations. Flag missing opening hours instead of assuming availability.', 'parameters': {'type': 'object', 'properties': {'activities': {'type': 'array', 'description': 'Scheduled itinerary activities.', 'items': {'type': 'object', 'properties': {'name': {'type': 'string'}, 'date': {'type': 'string'}, 'start_time': {'type': 'string'}, 'end_time': {'type': 'string'}, 'opening_time': {'type': 'string'}, 'closing_time': {'type': 'string'}}, 'required': ['name', 'date', 'start_time', 'end_time']}}}, 'required': ['activities']}}},
 ]
 
 
@@ -1142,5 +1213,17 @@ def execute_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
             max_transfers=int(max_transfers) if max_transfers is not None else None,
             destination_name=args.get("destination_name"),
         )
+    if name == "validate_budget":
+        from tools.budget_validator import validate_budget
+
+        return validate_budget(**args)
+
+    if name == "validate_schedule":
+        from tools.schedule_validator import validate_schedule
+
+        return validate_schedule(
+            activities=args["activities"]
+        )
+
     raise ValueError(f"Unknown tool: {name}")
 
