@@ -9,6 +9,8 @@ os.environ.setdefault("AGENT_MODE", "demo")
 os.environ.setdefault("WEATHER_MODE", "fixture")
 os.environ["PLACES_MODE"] = "fixture"
 os.environ["TRANSIT_MODE"] = "fixture"
+os.environ.setdefault("VERIFY_MODE", "fixture")
+os.environ.setdefault("OVERPASS_MODE", "fixture")
 
 from agent import run_agent, format_execution_tree
 from permissions.policy import check_tool

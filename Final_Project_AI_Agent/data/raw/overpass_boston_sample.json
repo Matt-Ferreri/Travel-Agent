@@ -1,0 +1,52 @@
+{
+  "attribution": "© OpenStreetMap contributors",
+  "note": "Offline Overpass-like sample for VERIFY_MODE/OVERPASS_MODE fixture tests",
+  "elements": [
+    {
+      "type": "node",
+      "id": 1001,
+      "lat": 42.3394,
+      "lon": -71.0942,
+      "tags": {
+        "name": "Museum of Fine Arts",
+        "tourism": "museum",
+        "opening_hours": "Mo,We 10:00-17:00; Tu 10:00-17:00; Th-Fr 10:00-17:00; Sa-Su 10:00-17:00",
+        "website": "https://www.mfa.org/visit"
+      }
+    },
+    {
+      "type": "node",
+      "id": 1002,
+      "lat": 42.3601,
+      "lon": -71.0942,
+      "tags": {
+        "name": "Boston Children's Museum",
+        "tourism": "museum",
+        "opening_hours": "Mo-Su 10:00-17:00",
+        "website": "https://www.bostonchildrensmuseum.org/"
+      }
+    },
+    {
+      "type": "way",
+      "id": 2001,
+      "center": {"lat": 42.3555, "lon": -71.0665},
+      "tags": {
+        "name": "Boston Common",
+        "leisure": "park",
+        "opening_hours": "24/7"
+      }
+    },
+    {
+      "type": "node",
+      "id": 1003,
+      "lat": 42.3371,
+      "lon": -71.0485,
+      "tags": {
+        "name": "Boston Tea Party Ships & Museum",
+        "tourism": "museum",
+        "opening_hours": "Mo-Su 10:00-17:00",
+        "website": "https://www.bostonteapartyship.com/"
+      }
+    }
+  ]
+}
