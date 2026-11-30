@@ -693,6 +693,8 @@ def lookup_places(
     interests: list[str] | None = None,
     transit_friendly_only: bool = False,
     include_synthetic: bool = False,
+    start_date: str | None = None,
+    end_date: str | None = None,
 ) -> dict[str, Any]:
     city_key = _normalize_city(city)
     if not city_key:
@@ -1086,6 +1088,8 @@ def execute_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
             interests=_normalize_interests(args.get("interests")),
             transit_friendly_only=bool(args.get("transit_friendly_only", False)),
             include_synthetic=bool(args.get("include_synthetic", False)),
+            start_date=args.get("start_date"),
+            end_date=args.get("end_date"),
         )
     if name == "transit_subagent":
         from subagents.transit_agent import run_transit_subagent
@@ -1124,6 +1128,8 @@ def execute_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
             interests=_normalize_interests(args.get("interests")),
             transit_friendly_only=bool(args.get("transit_friendly_only", False)),
             include_synthetic=bool(args.get("include_synthetic", False)),
+            start_date=args.get("start_date"),
+            end_date=args.get("end_date"),
         )
     if name == "plan_transit_route":
         max_transfers = args.get("max_transfers")
