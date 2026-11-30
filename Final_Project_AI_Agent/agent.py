@@ -28,12 +28,19 @@ def _apply_resolved_dates(
     """Enforce resolved trip window on weather tool calls before execution."""
     if resolution.status != "resolved" or not resolution.start_date or not resolution.end_date:
         return arguments
-    if tool_name not in {"weather_subagent", "mcp_get_weather", "get_weather"}:
+    if tool_name not in {
+        "weather_subagent",
+        "mcp_get_weather",
+        "get_weather",
+        "attractions_subagent",
+        "lookup_places",
+    }:
         return arguments
     updated = dict(arguments)
     updated["start_date"] = resolution.start_date.isoformat()
     updated["end_date"] = resolution.end_date.isoformat()
-    updated["forecast_days"] = resolution.forecast_days_from()
+    if tool_name in {"weather_subagent", "mcp_get_weather", "get_weather"}:
+        updated["forecast_days"] = resolution.forecast_days_from()
     return updated
 
 
@@ -357,6 +364,35 @@ def _compact_tool_observation(result: dict[str, Any], max_places: int = 8) -> di
                     "lon": place.get("lon"),
                     "estimated_cost_usd": place.get("estimated_cost_usd"),
                     "hours": place.get("hours"),
+                    "verification": {
+                        "hours_verified": (
+                            place.get("verification") or {}
+                        ).get("hours_verified", False),
+                        "price_verified": (
+                            place.get("verification") or {}
+                        ).get("price_verified", False),
+                        "verification_status": (
+                            place.get("verification") or {}
+                        ).get("verification_status", "unverified"),
+                        "open_on_requested_dates": (
+                            place.get("verification") or {}
+                        ).get("open_on_requested_dates", "unknown"),
+                        "official_hours": (
+                            (place.get("verification") or {})
+                            .get("official_hours_check", {})
+                            .get("dates", {})
+                        ),
+                        "official_hours_source": (
+                            (place.get("verification") or {})
+                            .get("official_hours_check", {})
+                            .get("source_url")
+                        ),
+                        "official_price_source": (
+                            (place.get("verification") or {})
+                            .get("official_price_check", {})
+                            .get("source_url")
+                        ),
+                    },
                     "transit_friendly": place.get("transit_friendly"),
                     "kid_friendly": place.get("kid_friendly"),
                     "interests": place.get("interests"),
