@@ -299,6 +299,26 @@ out tags center;
 """.strip()
 
 
+def build_overpass_batch_query(
+    points: list[tuple[float, float]],
+    radius_m: int = 80,
+) -> str:
+    """Union around() queries for many lat/lon points into one Overpass request."""
+    parts: list[str] = []
+    for lat, lon in points:
+        parts.append(f'  node(around:{radius_m},{lat},{lon})["opening_hours"];')
+        parts.append(f'  way(around:{radius_m},{lat},{lon})["opening_hours"];')
+        parts.append(f'  relation(around:{radius_m},{lat},{lon})["opening_hours"];')
+    body = "\n".join(parts) if parts else "  node(around:1,0,0)[\"opening_hours\"];"
+    return f"""
+[out:json][timeout:25];
+(
+{body}
+);
+out tags center;
+""".strip()
+
+
 def _http_post_overpass(query: str, timeout: int = 30) -> dict[str, Any]:
     data = urllib.parse.urlencode({"data": query}).encode("utf-8")
     request = urllib.request.Request(
@@ -390,18 +410,8 @@ def fetch_overpass_elements(
         }
 
 
-def lookup_opening_hours(
-    lat: float | None,
-    lon: float | None,
-    *,
-    name: str | None = None,
-    start_date: str | None = None,
-    end_date: str | None = None,
-    radius_m: int = 80,
-    payload: dict[str, Any] | None = None,
-) -> dict[str, Any]:
-    """Look up OSM opening_hours near a point and map onto the trip window."""
-    result: dict[str, Any] = {
+def _empty_hours_result() -> dict[str, Any]:
+    return {
         "source_url": "https://www.openstreetmap.org/copyright",
         "retrieved_at": None,
         "hours_verified": False,
@@ -414,23 +424,9 @@ def lookup_opening_hours(
         "mode": None,
         "is_fixture": None,
     }
-    if lat is None or lon is None:
-        result["status"] = "missing_coordinates"
-        return result
-    if not start_date or not end_date:
-        result["status"] = "missing_dates"
-        return result
 
-    try:
-        lat_f = float(lat)
-        lon_f = float(lon)
-    except (TypeError, ValueError):
-        result["status"] = "invalid_coordinates"
-        return result
 
-    elements, meta = fetch_overpass_elements(
-        lat_f, lon_f, radius_m=radius_m, payload=payload
-    )
+def _apply_meta(result: dict[str, Any], meta: dict[str, Any]) -> None:
     result["mode"] = meta.get("mode")
     result["is_fixture"] = meta.get("is_fixture")
     result["source"] = meta.get("source")
@@ -439,7 +435,14 @@ def lookup_opening_hours(
     if meta.get("note"):
         result["note"] = meta["note"]
 
-    best = select_best_overpass_element(elements, lat=lat_f, lon=lon_f, name=name)
+
+def _finalize_hours_from_best(
+    result: dict[str, Any],
+    best: dict[str, Any] | None,
+    *,
+    start_date: str,
+    end_date: str,
+) -> dict[str, Any]:
     result["retrieved_at"] = datetime.now(timezone.utc).isoformat()
     if not best:
         result["status"] = "no_match"
@@ -471,6 +474,192 @@ def lookup_opening_hours(
         result["status"] = "unparsed_opening_hours"
         result["hours_verified"] = False
     return result
+
+
+def fetch_overpass_elements_batch(
+    points: list[tuple[float, float]],
+    *,
+    radius_m: int = 80,
+    payload: dict[str, Any] | None = None,
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """
+    Fetch opening_hours elements for many points in one Overpass round-trip when live.
+
+    Fixture / injected payloads reuse the shared element list (matched per-place later).
+    """
+    mode = overpass_mode()
+    if payload is not None:
+        elements = [e for e in (payload.get("elements") or []) if isinstance(e, dict)]
+        return elements, {
+            "mode": "injected",
+            "is_fixture": True,
+            "source": "injected_payload",
+            "attribution": OSM_ATTRIBUTION,
+            "point_count": len(points),
+        }
+
+    if mode != "live":
+        fixture = _load_fixture_payload()
+        elements = [e for e in (fixture.get("elements") or []) if isinstance(e, dict)]
+        return elements, {
+            "mode": "fixture",
+            "is_fixture": True,
+            "source": str(OVERPASS_FIXTURE),
+            "attribution": OSM_ATTRIBUTION,
+            "point_count": len(points),
+            "note": "Using offline Overpass fixture. Set OVERPASS_MODE=live for real OSM queries.",
+        }
+
+    if not points:
+        return [], {
+            "mode": "live",
+            "is_fixture": False,
+            "source": OVERPASS_URL,
+            "attribution": OSM_ATTRIBUTION,
+            "point_count": 0,
+            "query_radius_m": radius_m,
+        }
+
+    try:
+        query = build_overpass_batch_query(points, radius_m=radius_m)
+        raw = _http_post_overpass(query)
+        elements = [e for e in (raw.get("elements") or []) if isinstance(e, dict)]
+        return elements, {
+            "mode": "live",
+            "is_fixture": False,
+            "source": OVERPASS_URL,
+            "attribution": OSM_ATTRIBUTION,
+            "point_count": len(points),
+            "query_radius_m": radius_m,
+        }
+    except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, ValueError, KeyError) as exc:
+        fixture = _load_fixture_payload()
+        elements = [e for e in (fixture.get("elements") or []) if isinstance(e, dict)]
+        return elements, {
+            "mode": "fixture_fallback",
+            "is_fixture": True,
+            "source": str(OVERPASS_FIXTURE),
+            "attribution": OSM_ATTRIBUTION,
+            "point_count": len(points),
+            "error": str(exc),
+            "note": f"Live Overpass batch failed ({exc}); using fixture if nearby.",
+        }
+
+
+def lookup_opening_hours(
+    lat: float | None,
+    lon: float | None,
+    *,
+    name: str | None = None,
+    start_date: str | None = None,
+    end_date: str | None = None,
+    radius_m: int = 80,
+    payload: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Look up OSM opening_hours near a point and map onto the trip window."""
+    result = _empty_hours_result()
+    if lat is None or lon is None:
+        result["status"] = "missing_coordinates"
+        return result
+    if not start_date or not end_date:
+        result["status"] = "missing_dates"
+        return result
+
+    try:
+        lat_f = float(lat)
+        lon_f = float(lon)
+    except (TypeError, ValueError):
+        result["status"] = "invalid_coordinates"
+        return result
+
+    elements, meta = fetch_overpass_elements(
+        lat_f, lon_f, radius_m=radius_m, payload=payload
+    )
+    _apply_meta(result, meta)
+    best = select_best_overpass_element(elements, lat=lat_f, lon=lon_f, name=name)
+    return _finalize_hours_from_best(
+        result, best, start_date=start_date, end_date=end_date
+    )
+
+
+def lookup_opening_hours_batch(
+    places: list[dict[str, Any]],
+    *,
+    start_date: str | None,
+    end_date: str | None,
+    radius_m: int = 80,
+    payload: dict[str, Any] | None = None,
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """
+    Resolve opening hours for many places with at most one Overpass HTTP call when live.
+
+    Returns (per-place hours results aligned with input order, batch meta).
+    """
+    if not start_date or not end_date:
+        results = [_empty_hours_result() for _ in places]
+        for result in results:
+            result["status"] = "missing_dates"
+        return results, {"point_count": 0, "mode": None}
+
+    points: list[tuple[float, float]] = []
+    point_indexes: list[int] = []
+    for idx, place in enumerate(places):
+        try:
+            lat_f = float(place.get("lat"))
+            lon_f = float(place.get("lon"))
+        except (TypeError, ValueError):
+            continue
+        points.append((lat_f, lon_f))
+        point_indexes.append(idx)
+
+    elements, meta = fetch_overpass_elements_batch(
+        points, radius_m=radius_m, payload=payload
+    )
+
+    results: list[dict[str, Any]] = []
+    for idx, place in enumerate(places):
+        result = _empty_hours_result()
+        _apply_meta(result, meta)
+        if place.get("lat") is None or place.get("lon") is None:
+            result["status"] = "missing_coordinates"
+            results.append(result)
+            continue
+        try:
+            lat_f = float(place.get("lat"))
+            lon_f = float(place.get("lon"))
+        except (TypeError, ValueError):
+            result["status"] = "invalid_coordinates"
+            results.append(result)
+            continue
+
+        # Batch responses union nearby POIs for every point — restrict candidates
+        # to this place's neighborhood so hours are not assigned across the city.
+        max_match_m = 1500.0 if meta.get("mode") in {"fixture", "fixture_fallback"} else float(
+            max(radius_m * 3, 250)
+        )
+        candidate_elements = []
+        for el in elements:
+            center = _element_center(el)
+            if not center:
+                continue
+            if _haversine_m(lat_f, lon_f, center[0], center[1]) <= max_match_m:
+                candidate_elements.append(el)
+
+        best = select_best_overpass_element(
+            candidate_elements,
+            lat=lat_f,
+            lon=lon_f,
+            name=str(place.get("name") or "") or None,
+        )
+        results.append(
+            _finalize_hours_from_best(
+                result, best, start_date=start_date, end_date=end_date
+            )
+        )
+
+    meta_out = dict(meta)
+    meta_out["resolved_points"] = len(point_indexes)
+    return results, meta_out
 
 
 def polite_pause(seconds: float | None = None) -> None:

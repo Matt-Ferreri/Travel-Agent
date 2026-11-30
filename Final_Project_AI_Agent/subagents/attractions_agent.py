@@ -177,7 +177,10 @@ def run_attractions_subagent(
             f"hours_ok={enrichment_summary.get('hours_ok')}/"
             f"{enrichment_summary.get('count')}, "
             f"prices_ok={enrichment_summary.get('prices_ok')}/"
-            f"{enrichment_summary.get('count')}. "
+            f"{enrichment_summary.get('count')}"
+            f", price_checks={enrichment_summary.get('price_checks_attempted', 0)}/"
+            f"{enrichment_summary.get('price_check_cap', '?')}"
+            f", overpass_batch={enrichment_summary.get('overpass_batch', False)}. "
             "Treat unverified hours/prices as unknown — do not invent them."
         )
     if not places:

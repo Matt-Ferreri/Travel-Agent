@@ -467,6 +467,25 @@ def verify_mode() -> str:
     return (os.getenv("VERIFY_MODE", "fixture") or "fixture").strip().lower()
 
 
+def max_price_checks() -> int:
+    """Cap live official-site price scrapes (default 3)."""
+    try:
+        return max(0, int(os.getenv("VERIFY_MAX_PRICE_CHECKS", "3")))
+    except ValueError:
+        return 3
+
+
+def _skipped_price_check(status: str, source_url: str | None = None) -> dict[str, Any]:
+    return {
+        "source_url": source_url,
+        "retrieved_at": None,
+        "price_verified": False,
+        "ticket_type": "General Admission",
+        "prices_usd": {},
+        "status": status,
+    }
+
+
 def enrich_place_hours_prices(
     place: dict[str, Any],
     *,
@@ -475,11 +494,15 @@ def enrich_place_hours_prices(
     overpass_payload: dict[str, Any] | None = None,
     price_html: str | None = None,
     skip_network_pause: bool = False,
+    hours_check: dict[str, Any] | None = None,
+    allow_price_fetch: bool = True,
 ) -> dict[str, Any]:
     """
     Enrich one place with Overpass hours + official-site prices when VERIFY_MODE=live.
 
     Soft-fails: never invents hours/prices on miss.
+    When hours_check is provided, Overpass lookup is skipped (used by batch enrich_places).
+    When allow_price_fetch is False, network price scrapes are skipped (price shortlist cap).
     """
     place = dict(place)
     if "verification" not in place:
@@ -500,21 +523,22 @@ def enrich_place_hours_prices(
 
     from tools.overpass_hours import lookup_opening_hours, overpass_mode, polite_pause
 
-    # 1) Hours via Overpass (fixture or live). Injected payload skips network.
-    hours_check = lookup_opening_hours(
-        place.get("lat"),
-        place.get("lon"),
-        name=str(place.get("name") or "") or None,
-        start_date=start_date,
-        end_date=end_date,
-        payload=overpass_payload,
-    )
-    if (
-        not skip_network_pause
-        and overpass_mode() == "live"
-        and overpass_payload is None
-    ):
-        polite_pause()
+    # 1) Hours via Overpass (precomputed batch result, injected payload, or single lookup).
+    if hours_check is None:
+        hours_check = lookup_opening_hours(
+            place.get("lat"),
+            place.get("lon"),
+            name=str(place.get("name") or "") or None,
+            start_date=start_date,
+            end_date=end_date,
+            payload=overpass_payload,
+        )
+        if (
+            not skip_network_pause
+            and overpass_mode() == "live"
+            and overpass_payload is None
+        ):
+            polite_pause()
 
     # MFA official hours as fallback when Overpass missed and network is allowed.
     if (
@@ -531,23 +555,25 @@ def enrich_place_hours_prices(
     overpass_website = hours_check.get("website")
     _apply_hours_check(place, hours_check)
 
-    # 2) Prices: MFA dedicated parser, else generic official-site scrape.
+    # 2) Prices: MFA dedicated parser, else generic official-site scrape (optional shortlist).
     price_check: dict[str, Any]
     if _is_mfa(place) and price_html is None and overpass_mode() == "live":
-        price_check = verify_mfa_prices()
-        if not skip_network_pause:
-            polite_pause()
+        if not allow_price_fetch:
+            price_check = _skipped_price_check(
+                "skipped_price_cap", source_url="https://www.mfa.org/visit"
+            )
+        else:
+            price_check = verify_mfa_prices()
+            if not skip_network_pause:
+                polite_pause()
     else:
         official_url = resolve_official_url(place, overpass_website=overpass_website)
         if not official_url:
-            price_check = {
-                "source_url": None,
-                "retrieved_at": None,
-                "price_verified": False,
-                "ticket_type": "General Admission",
-                "prices_usd": {},
-                "status": "no_official_url",
-            }
+            price_check = _skipped_price_check("no_official_url")
+        elif not allow_price_fetch and price_html is None:
+            price_check = _skipped_price_check(
+                "skipped_price_cap", source_url=official_url
+            )
         else:
             price_check = verify_official_prices(official_url, html=price_html)
             if not skip_network_pause and price_html is None:
@@ -565,16 +591,93 @@ def enrich_places(
     end_date: str | None,
     overpass_payload: dict[str, Any] | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    """Enrich every place sequentially; return places + summary counts."""
-    enriched: list[dict[str, Any]] = []
+    """
+    Enrich places with batched Overpass hours + shortlisted price scrapes.
+
+    Hours: one Overpass round-trip for the whole list when live (unless payload injected).
+    Prices: at most VERIFY_MAX_PRICE_CHECKS network scrapes (default 3).
+    """
+    from tools.overpass_hours import (
+        lookup_opening_hours_batch,
+        overpass_mode,
+        polite_pause,
+    )
+
+    mode = verify_mode()
+    price_cap = max_price_checks()
+
+    if mode != "live" or not start_date or not end_date:
+        enriched: list[dict[str, Any]] = []
+        for place in places:
+            item = enrich_place_hours_prices(
+                place,
+                start_date=start_date,
+                end_date=end_date,
+                overpass_payload=overpass_payload,
+                skip_network_pause=True,
+            )
+            enriched.append(item)
+        return enriched, {
+            "verify_mode": mode,
+            "count": len(enriched),
+            "hours_ok": 0,
+            "prices_ok": 0,
+            "price_checks_attempted": 0,
+            "price_check_cap": price_cap,
+            "overpass_batch": False,
+        }
+
+    hours_list, batch_meta = lookup_opening_hours_batch(
+        places,
+        start_date=start_date,
+        end_date=end_date,
+        payload=overpass_payload,
+    )
+    used_live_batch = (
+        overpass_payload is None
+        and batch_meta.get("mode") == "live"
+        and int(batch_meta.get("resolved_points") or 0) > 0
+    )
+    if used_live_batch:
+        polite_pause()
+
+    enriched = []
     hours_ok = 0
     prices_ok = 0
-    for place in places:
+    price_checks_attempted = 0
+
+    for place, hours_check in zip(places, hours_list):
+        preview = dict(place)
+        if "verification" not in preview:
+            preview = annotate_attraction(
+                preview, start_date=start_date, end_date=end_date
+            )
+        closed = (preview.get("verification") or {}).get(
+            "operating_status"
+        ) == "closed_or_historical"
+
+        would_fetch_price = False
+        if not closed:
+            if _is_mfa(place) and overpass_mode() == "live" and overpass_payload is None:
+                would_fetch_price = True
+            elif resolve_official_url(
+                place, overpass_website=hours_check.get("website")
+            ):
+                would_fetch_price = True
+
+        allow_price = False
+        if would_fetch_price and price_checks_attempted < price_cap:
+            allow_price = True
+            price_checks_attempted += 1
+
         item = enrich_place_hours_prices(
             place,
             start_date=start_date,
             end_date=end_date,
             overpass_payload=overpass_payload,
+            hours_check=hours_check,
+            allow_price_fetch=allow_price,
+            skip_network_pause=False,
         )
         verification = item.get("verification") or {}
         if verification.get("hours_verified"):
@@ -582,10 +685,15 @@ def enrich_places(
         if verification.get("price_verified"):
             prices_ok += 1
         enriched.append(item)
+
     summary = {
-        "verify_mode": verify_mode(),
+        "verify_mode": mode,
         "count": len(enriched),
         "hours_ok": hours_ok,
         "prices_ok": prices_ok,
+        "price_checks_attempted": price_checks_attempted,
+        "price_check_cap": price_cap,
+        "overpass_batch": True,
+        "overpass_mode": batch_meta.get("mode"),
     }
     return enriched, summary
