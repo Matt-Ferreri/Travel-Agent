@@ -296,10 +296,40 @@ class TravelBaselineTests(unittest.TestCase):
         self.assertEqual(transit.get("subagent"), "transit")
         self.assertEqual(transit.get("status"), "ok")
         self.assertEqual(transit.get("count"), 2)
-        by_name = {r["destination"]: r for r in transit.get("routes") or []}
-        self.assertTrue(by_name["Museum of Fine Arts, Boston"].get("reachable"))
-        self.assertFalse(by_name["Blue Hills Reservation overlook hike"].get("reachable"))
+        routes = transit.get("routes") or []
+        self.assertEqual(routes[0]["destination"], "Museum of Fine Arts, Boston")
+        self.assertEqual(routes[0]["from"], "Boston center")
+        self.assertTrue(routes[0].get("reachable"))
+        self.assertEqual(routes[1]["destination"], "Blue Hills Reservation overlook hike")
+        self.assertEqual(routes[1]["from"], "Museum of Fine Arts, Boston")
+        self.assertFalse(routes[1].get("reachable"))
         self.assertTrue(any("Blue Hills" in c for c in transit.get("conflicts") or []))
+
+    def test_transit_subagent_chains_by_proximity_and_resets_day(self):
+        # Children's Museum is closer to downtown than MFA; day 2 should reset to center.
+        transit = execute_tool(
+            "transit_subagent",
+            {
+                "city": "Boston",
+                "destinations": [
+                    {"name": "Museum of Fine Arts, Boston", "lat": 42.3394, "lon": -71.0942, "day": 1},
+                    {"name": "Boston Children's Museum", "lat": 42.3518, "lon": -71.0498, "day": 1},
+                    {"name": "New England Aquarium", "lat": 42.3591, "lon": -71.0498, "day": 2},
+                ],
+            },
+        )
+        self.assertEqual(transit.get("status"), "ok")
+        self.assertEqual(transit.get("count"), 3)
+        routes = transit.get("routes") or []
+        self.assertEqual(routes[0]["day"], 1)
+        self.assertEqual(routes[0]["destination"], "Boston Children's Museum")
+        self.assertEqual(routes[0]["from"], "Boston center")
+        self.assertEqual(routes[1]["day"], 1)
+        self.assertEqual(routes[1]["destination"], "Museum of Fine Arts, Boston")
+        self.assertEqual(routes[1]["from"], "Boston Children's Museum")
+        self.assertEqual(routes[2]["day"], 2)
+        self.assertEqual(routes[2]["destination"], "New England Aquarium")
+        self.assertEqual(routes[2]["from"], "Boston center")
 
     def test_validate_budget_incomplete_and_over(self):
         incomplete = validate_budget(

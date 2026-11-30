@@ -173,13 +173,22 @@ _TRANSIT_SUBAGENT_PARAMS = {
                     "name": {"type": "string"},
                     "lat": {"type": "number"},
                     "lon": {"type": "number"},
+                    "day": {
+                        "type": ["integer", "string"],
+                        "description": (
+                            "Day index or date label. Same-day stops are ordered by "
+                            "proximity and chained; each new day resets to city center."
+                        ),
+                    },
+                    "date": {"type": "string", "description": "Optional ISO date day label"},
                 },
                 "required": ["lat", "lon"],
                 "additionalProperties": True,
             },
             "description": (
-                "Places to validate from city center. If omitted, looks up places "
-                "via city + interests (capped)."
+                "Itinerary stops to validate. Within each day, stops are reordered by "
+                "proximity and routed as previous → next (day start = city center). "
+                "If omitted, looks up places via city + interests (capped)."
             ),
         },
         "interests": {
@@ -244,10 +253,11 @@ TOOL_SCHEMAS = [
         "function": {
             "name": "transit_subagent",
             "description": (
-                "Public-transit logistics subagent. Validates reachability and travel time "
-                "from the city center (or from_lat/from_lon) to listed destinations via "
-                "Transitous (live) or a Boston fixture. Use when transportation is no_car "
-                "or transit_ok; pass lat/lon from attractions results when available."
+                "Public-transit logistics subagent. Reorders same-day stops by proximity, "
+                "then validates chained travel times (city center → A → B → C; each new day "
+                "resets to city center / from_lat-from_lon) via Transitous (live) or a Boston "
+                "fixture. Use when transportation is no_car or transit_ok; pass lat/lon and "
+                "optional day/date from attractions or the draft itinerary."
             ),
             "parameters": _TRANSIT_SUBAGENT_PARAMS,
         },
@@ -1020,6 +1030,36 @@ def _plan_transit_fixture(
             best = route
 
     if best is None or best_dist > 1500:
+        # Preserve explicit unreachable destinations even when the origin is a prior
+        # stop (chained routing) rather than the fixture's city-center origin.
+        for route in routes:
+            if not isinstance(route, dict) or route.get("reachable") is not False:
+                continue
+            dest = route.get("to") or {}
+            try:
+                d_lat, d_lon = float(dest["lat"]), float(dest["lon"])
+            except (KeyError, TypeError, ValueError):
+                continue
+            name_hit = False
+            if destination_name and dest.get("name"):
+                name_hit = destination_name.strip().lower() in str(dest.get("name")).lower()
+            if name_hit or _coord_close(to_lat, to_lon, d_lat, d_lon):
+                return _route_result(
+                    ok=True,
+                    reachable=False,
+                    from_lat=from_lat,
+                    from_lon=from_lon,
+                    to_lat=to_lat,
+                    to_lon=to_lon,
+                    mode="fixture",
+                    itineraries=[],
+                    source=str(TRANSIT_FIXTURE),
+                    attribution=str(fixture.get("attribution") or TRANSIT_ATTRIBUTION),
+                    is_fixture=True,
+                    destination_name=destination_name or dest.get("name"),
+                    note=route.get("note"),
+                )
+
         # Offline fixture coverage is sparse: do not fail closed on missing OD pairs
         # (that would spam false conflicts). Live Transitous validates for real.
         crow_m = _haversine_m(from_lat, from_lon, to_lat, to_lon)
