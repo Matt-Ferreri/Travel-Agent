@@ -5,6 +5,7 @@ from typing import Any
 
 from permissions.policy import check_tool
 from tools.registry import execute_tool
+from tools.attraction_verification import annotate_attraction, verify_mfa_hours, verify_mfa_prices
 
 
 def run_attractions_subagent(
@@ -13,6 +14,8 @@ def run_attractions_subagent(
     category: str | None = None,
     transit_friendly_only: bool = False,
     include_synthetic: bool = False,
+    start_date: str | None = None,
+    end_date: str | None = None,
 ) -> dict[str, Any]:
     """Delegate destination research; uses lookup_places (OpenTripMap or fixture)."""
     city = (city or "").strip()
@@ -34,6 +37,8 @@ def run_attractions_subagent(
         "category": category,
         "transit_friendly_only": bool(transit_friendly_only),
         "include_synthetic": bool(include_synthetic),
+        "start_date": start_date,
+        "end_date": end_date,
     }
     decision = check_tool(tool_name)
     step: dict[str, Any] = {
@@ -78,7 +83,69 @@ def run_attractions_subagent(
             "conflicts": [],
         }
 
-    places = list(places_result.get("places") or [])
+    places = [
+        annotate_attraction(
+            place,
+            start_date=start_date,
+            end_date=end_date,
+            mode=places_result.get("mode", "fixture"),
+        )
+        for place in (places_result.get("places") or [])
+    ]
+
+    # Verify MFA's published hours against the official website.
+    if start_date and end_date:
+        for place in places:
+            if "museum of fine arts" in place.get("name", "").lower():
+                live_check = verify_mfa_hours(start_date, end_date)
+
+                price_check = verify_mfa_prices()
+                place["verification"]["official_price_check"] = price_check
+                place["verification"]["price_verified"] = (
+                    price_check["price_verified"]
+                )
+
+                if price_check["price_verified"]:
+                    place["estimated_cost_usd"] = (
+                        price_check["prices_usd"]["adults"]
+                    )
+                    place["verification"]["verification_status"] = (
+                        "hours_and_price_verified"
+                        if place["verification"]["hours_verified"]
+                        else "price_only_verified"
+                    )
+
+                place["verification"]["official_hours_check"] = live_check
+                place["verification"]["hours_verified"] = (
+                    live_check["hours_verified"]
+                )
+
+                if live_check["hours_verified"]:
+                    statuses = [
+                        item["status"]
+                        for item in live_check["dates"].values()
+                    ]
+
+                    if statuses and all(
+                        status == "scheduled_open"
+                        for status in statuses
+                    ):
+                        schedule_status = "scheduled_open"
+                    elif "scheduled_closed" in statuses:
+                        schedule_status = "scheduled_closed"
+                    else:
+                        schedule_status = "unknown"
+
+                    place["verification"]["open_on_requested_dates"] = (
+                        schedule_status
+                    )
+                    place["verification"]["verification_status"] = (
+                        "hours_and_price_verified"
+                        if place["verification"]["hours_verified"]
+                        and place["verification"]["price_verified"]
+                        else "hours_only_verified"
+                    )
+
     sources = sorted(
         {
             str(p.get("source_url"))
