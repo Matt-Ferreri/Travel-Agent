@@ -9,6 +9,8 @@ ALLOWED_READ_TOOLS = {
     "mcp_get_weather",
     "lookup_places",
     "plan_transit_route",
+    "validate_budget",
+    "validate_schedule",
 }
 APPROVAL_REQUIRED = {
     "save_itinerary",
