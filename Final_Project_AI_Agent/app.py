@@ -60,6 +60,7 @@ with st.sidebar:
     st.write("Mode:", os.getenv("AGENT_MODE", "demo"))
     st.write("Weather:", os.getenv("WEATHER_MODE", "fixture"))
     st.write("Places:", os.getenv("PLACES_MODE", "fixture"))
+    st.write("Verify:", os.getenv("VERIFY_MODE", "fixture"))
 
 prompt = st.text_input(
     "Ask the agent",

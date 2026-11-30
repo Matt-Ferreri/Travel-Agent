@@ -5,7 +5,7 @@ from typing import Any
 
 from permissions.policy import check_tool
 from tools.registry import execute_tool, lookup_closed_or_named_place
-from tools.attraction_verification import annotate_attraction, verify_mfa_hours, verify_mfa_prices
+from tools.attraction_verification import annotate_attraction, enrich_places
 
 
 def run_attractions_subagent(
@@ -121,58 +121,15 @@ def run_attractions_subagent(
                 "do not schedule it for no-car travelers."
             )
 
-    # Verify MFA's published hours against the official website.
+    # Live enrichment: Overpass hours + official-site prices for every place.
+    # VERIFY_MODE=fixture (default) skips network for offline eval reproducibility.
+    enrichment_summary: dict[str, Any] | None = None
     if start_date and end_date:
-        for place in places:
-            if "museum of fine arts" in place.get("name", "").lower():
-                live_check = verify_mfa_hours(start_date, end_date)
-
-                price_check = verify_mfa_prices()
-                place["verification"]["official_price_check"] = price_check
-                place["verification"]["price_verified"] = (
-                    price_check["price_verified"]
-                )
-
-                if price_check["price_verified"]:
-                    place["estimated_cost_usd"] = (
-                        price_check["prices_usd"]["adults"]
-                    )
-                    place["verification"]["verification_status"] = (
-                        "hours_and_price_verified"
-                        if place["verification"]["hours_verified"]
-                        else "price_only_verified"
-                    )
-
-                place["verification"]["official_hours_check"] = live_check
-                place["verification"]["hours_verified"] = (
-                    live_check["hours_verified"]
-                )
-
-                if live_check["hours_verified"]:
-                    statuses = [
-                        item["status"]
-                        for item in live_check["dates"].values()
-                    ]
-
-                    if statuses and all(
-                        status == "scheduled_open"
-                        for status in statuses
-                    ):
-                        schedule_status = "scheduled_open"
-                    elif "scheduled_closed" in statuses:
-                        schedule_status = "scheduled_closed"
-                    else:
-                        schedule_status = "unknown"
-
-                    place["verification"]["open_on_requested_dates"] = (
-                        schedule_status
-                    )
-                    place["verification"]["verification_status"] = (
-                        "hours_and_price_verified"
-                        if place["verification"]["hours_verified"]
-                        and place["verification"]["price_verified"]
-                        else "hours_only_verified"
-                    )
+        places, enrichment_summary = enrich_places(
+            places,
+            start_date=start_date,
+            end_date=end_date,
+        )
 
     sources = sorted(
         {
@@ -213,6 +170,16 @@ def run_attractions_subagent(
         notes.append(str(places_result["note"]))
     if places_result.get("error"):
         notes.append(f"Tool reported: {places_result.get('error')}")
+    if enrichment_summary:
+        notes.append(
+            "Verification enrichment "
+            f"({enrichment_summary.get('verify_mode')}): "
+            f"hours_ok={enrichment_summary.get('hours_ok')}/"
+            f"{enrichment_summary.get('count')}, "
+            f"prices_ok={enrichment_summary.get('prices_ok')}/"
+            f"{enrichment_summary.get('count')}. "
+            "Treat unverified hours/prices as unknown — do not invent them."
+        )
     if not places:
         notes.append("No matching attractions found — do not invent venues.")
 
@@ -231,4 +198,5 @@ def run_attractions_subagent(
         "steps": [step],
         "notes": " ".join(notes),
         "conflicts": conflicts,
+        "enrichment": enrichment_summary,
     }

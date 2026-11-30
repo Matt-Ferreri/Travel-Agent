@@ -1,7 +1,13 @@
 """Attraction verification metadata and date-specific status."""
 
-from datetime import datetime, timezone, date
+from __future__ import annotations
+
+import os
 import re
+from datetime import date, datetime, timezone
+from typing import Any
+from urllib.parse import urlparse
+
 
 def normalize_source_url(value):
     if not isinstance(value, str):
@@ -17,7 +23,6 @@ def normalize_source_url(value):
         return value
 
     return None
-
 
 
 def annotate_attraction(place, start_date=None, end_date=None, mode="fixture"):
@@ -62,6 +67,48 @@ def annotate_attraction(place, start_date=None, end_date=None, mode="fixture"):
     }
 
     return place
+
+
+def is_wikipedia_or_wikidata_url(url: str | None) -> bool:
+    if not url:
+        return True
+    host = (urlparse(url).netloc or "").lower()
+    return (
+        "wikipedia.org" in host
+        or "wikidata.org" in host
+        or "wikimedia.org" in host
+    )
+
+
+def is_official_candidate_url(url: str | None) -> bool:
+    normalized = normalize_source_url(url)
+    if not normalized:
+        return False
+    if is_wikipedia_or_wikidata_url(normalized):
+        return False
+    host = (urlparse(normalized).netloc or "").lower()
+    if not host or host in {"opentripmap.com", "www.opentripmap.com"}:
+        return False
+    return True
+
+
+def resolve_official_url(
+    place: dict[str, Any],
+    overpass_website: str | None = None,
+) -> str | None:
+    """Prefer non-Wikipedia official URLs from place metadata or Overpass website tags."""
+    candidates = [
+        overpass_website,
+        place.get("website"),
+        place.get("official_url"),
+        place.get("source_url"),
+        (place.get("verification") or {}).get("source_url"),
+    ]
+    for raw in candidates:
+        url = normalize_source_url(raw)
+        if is_official_candidate_url(url):
+            return url
+    return None
 
 
 def verify_mfa_hours(start_date, end_date):
@@ -241,3 +288,304 @@ def verify_mfa_prices():
         pass
 
     return result
+
+
+def _html_to_lines(html: str) -> list[str]:
+    from bs4 import BeautifulSoup
+
+    soup = BeautifulSoup(html, "html.parser")
+    for element in soup(["script", "style", "nav", "footer"]):
+        element.decompose()
+    return [
+        line.strip()
+        for line in soup.get_text("\n", strip=True).splitlines()
+        if line.strip()
+    ]
+
+
+_PRICE_RE = re.compile(
+    r"(?P<label>adults?|general\s+admission|admission|tickets?|seniors?|children?|kids?|youths?)"
+    r"[^\n$]{0,40}\$(?P<amount>\d{1,3}(?:\.\d{2})?)",
+    re.IGNORECASE,
+)
+_PRICE_RE_FLIP = re.compile(
+    r"\$(?P<amount>\d{1,3}(?:\.\d{2})?)\s*(?:[-–—]\s*)?"
+    r"(?P<label>adults?|general\s+admission|admission|seniors?|children?|kids?|youths?)",
+    re.IGNORECASE,
+)
+
+
+def parse_generic_admission_prices(html: str) -> dict[str, Any] | None:
+    """
+    Best-effort parse of adult general admission from page text.
+    Returns None when no confident adult/GA price is found.
+    """
+    lines = _html_to_lines(html)
+    text = "\n".join(lines)
+    # Prefer an Admission / Tickets section when present.
+    lowered = [line.lower() for line in lines]
+    start_idx = 0
+    for marker in ("admission", "tickets", "ticket prices", "pricing"):
+        if marker in lowered:
+            start_idx = lowered.index(marker)
+            break
+    section = "\n".join(lines[start_idx : start_idx + 80])
+
+    adults: list[float] = []
+    children: list[float] = []
+    for pattern in (_PRICE_RE, _PRICE_RE_FLIP):
+        for match in pattern.finditer(section):
+            label = match.group("label").lower()
+            amount = float(match.group("amount"))
+            if "child" in label or "kid" in label or "youth" in label:
+                children.append(amount)
+            elif "adult" in label or "general" in label or label in {"admission", "ticket", "tickets"}:
+                adults.append(amount)
+
+    if not adults:
+        # Free admission cue near admission section.
+        if re.search(r"\bfree\s+(general\s+)?admission\b", section, re.IGNORECASE):
+            return {
+                "prices_usd": {"adults": 0},
+                "ticket_type": "General Admission",
+                "status": "general_admission_prices_checked",
+            }
+        return None
+
+    # Prefer the most common / first adult price in the section.
+    adult_price = adults[0]
+    prices: dict[str, float] = {"adults": adult_price}
+    if children:
+        prices["children"] = children[0]
+    return {
+        "prices_usd": prices,
+        "ticket_type": "General Admission",
+        "status": "general_admission_prices_checked",
+    }
+
+
+def verify_official_prices(url: str, html: str | None = None) -> dict[str, Any]:
+    """Fetch (or accept) an official page and extract admission prices when confident."""
+    import requests
+
+    result: dict[str, Any] = {
+        "source_url": url,
+        "retrieved_at": None,
+        "price_verified": False,
+        "ticket_type": "General Admission",
+        "prices_usd": {},
+        "status": "unknown",
+    }
+    if not is_official_candidate_url(url):
+        result["status"] = "skipped_non_official_url"
+        return result
+
+    try:
+        if html is None:
+            response = requests.get(
+                url,
+                timeout=20,
+                headers={"User-Agent": "TravelAgent-M2/1.0 (course project)"},
+            )
+            response.raise_for_status()
+            html = response.text
+        result["retrieved_at"] = datetime.now(timezone.utc).isoformat()
+        parsed = parse_generic_admission_prices(html)
+        if not parsed:
+            result["status"] = "parse_failed"
+            return result
+        result["prices_usd"] = parsed["prices_usd"]
+        result["ticket_type"] = parsed.get("ticket_type", "General Admission")
+        result["price_verified"] = True
+        result["status"] = parsed.get("status", "general_admission_prices_checked")
+    except (requests.RequestException, ValueError, TypeError):
+        result["status"] = "fetch_failed"
+    return result
+
+
+def _apply_hours_check(place: dict[str, Any], hours_check: dict[str, Any]) -> None:
+    verification = place.setdefault("verification", {})
+    verification["official_hours_check"] = hours_check
+    verification["hours_verified"] = bool(hours_check.get("hours_verified"))
+    if hours_check.get("source_url"):
+        verification["official_hours_source"] = hours_check["source_url"]
+    if not hours_check.get("hours_verified"):
+        return
+
+    statuses = [item.get("status") for item in (hours_check.get("dates") or {}).values()]
+    if statuses and all(status == "scheduled_open" for status in statuses):
+        schedule_status = "scheduled_open"
+    elif "scheduled_closed" in statuses:
+        schedule_status = "scheduled_closed"
+    else:
+        schedule_status = "unknown"
+    verification["open_on_requested_dates"] = schedule_status
+    _refresh_verification_status(verification)
+
+
+def _apply_price_check(place: dict[str, Any], price_check: dict[str, Any]) -> None:
+    verification = place.setdefault("verification", {})
+    verification["official_price_check"] = price_check
+    verification["price_verified"] = bool(price_check.get("price_verified"))
+    if price_check.get("source_url"):
+        verification["official_price_source"] = price_check["source_url"]
+    if price_check.get("price_verified"):
+        prices = price_check.get("prices_usd") or {}
+        if "adults" in prices:
+            place["estimated_cost_usd"] = prices["adults"]
+        if "children" in prices or "youths_0_6" in prices or "youths_7_17" in prices:
+            child = prices.get("children")
+            if child is None:
+                child = prices.get("youths_7_17", prices.get("youths_0_6"))
+            if child is not None:
+                place["child_cost_usd"] = child
+    _refresh_verification_status(verification)
+
+
+def _refresh_verification_status(verification: dict[str, Any]) -> None:
+    if verification.get("operating_status") == "closed_or_historical":
+        verification["verification_status"] = "not_operating"
+        return
+    hours_ok = bool(verification.get("hours_verified"))
+    price_ok = bool(verification.get("price_verified"))
+    if hours_ok and price_ok:
+        verification["verification_status"] = "hours_and_price_verified"
+    elif hours_ok:
+        verification["verification_status"] = "hours_only_verified"
+    elif price_ok:
+        verification["verification_status"] = "price_only_verified"
+    else:
+        verification["verification_status"] = "unverified"
+
+
+def _is_mfa(place: dict[str, Any]) -> bool:
+    name = str(place.get("name") or "").lower()
+    return "museum of fine arts" in name
+
+
+def verify_mode() -> str:
+    return (os.getenv("VERIFY_MODE", "fixture") or "fixture").strip().lower()
+
+
+def enrich_place_hours_prices(
+    place: dict[str, Any],
+    *,
+    start_date: str | None,
+    end_date: str | None,
+    overpass_payload: dict[str, Any] | None = None,
+    price_html: str | None = None,
+    skip_network_pause: bool = False,
+) -> dict[str, Any]:
+    """
+    Enrich one place with Overpass hours + official-site prices when VERIFY_MODE=live.
+
+    Soft-fails: never invents hours/prices on miss.
+    """
+    place = dict(place)
+    if "verification" not in place:
+        place = annotate_attraction(place, start_date=start_date, end_date=end_date)
+
+    verification = place["verification"]
+    if verification.get("operating_status") == "closed_or_historical":
+        return place
+
+    mode = verify_mode()
+    verification["verify_mode"] = mode
+    if mode != "live":
+        verification["enrichment"] = "skipped_fixture_mode"
+        return place
+    if not start_date or not end_date:
+        verification["enrichment"] = "skipped_missing_dates"
+        return place
+
+    from tools.overpass_hours import lookup_opening_hours, overpass_mode, polite_pause
+
+    # 1) Hours via Overpass (fixture or live). Injected payload skips network.
+    hours_check = lookup_opening_hours(
+        place.get("lat"),
+        place.get("lon"),
+        name=str(place.get("name") or "") or None,
+        start_date=start_date,
+        end_date=end_date,
+        payload=overpass_payload,
+    )
+    if (
+        not skip_network_pause
+        and overpass_mode() == "live"
+        and overpass_payload is None
+    ):
+        polite_pause()
+
+    # MFA official hours as fallback when Overpass missed and network is allowed.
+    if (
+        not hours_check.get("hours_verified")
+        and _is_mfa(place)
+        and overpass_payload is None
+        and overpass_mode() == "live"
+        and price_html is None
+    ):
+        hours_check = verify_mfa_hours(start_date, end_date)
+        if not skip_network_pause:
+            polite_pause()
+
+    overpass_website = hours_check.get("website")
+    _apply_hours_check(place, hours_check)
+
+    # 2) Prices: MFA dedicated parser, else generic official-site scrape.
+    price_check: dict[str, Any]
+    if _is_mfa(place) and price_html is None and overpass_mode() == "live":
+        price_check = verify_mfa_prices()
+        if not skip_network_pause:
+            polite_pause()
+    else:
+        official_url = resolve_official_url(place, overpass_website=overpass_website)
+        if not official_url:
+            price_check = {
+                "source_url": None,
+                "retrieved_at": None,
+                "price_verified": False,
+                "ticket_type": "General Admission",
+                "prices_usd": {},
+                "status": "no_official_url",
+            }
+        else:
+            price_check = verify_official_prices(official_url, html=price_html)
+            if not skip_network_pause and price_html is None:
+                polite_pause()
+
+    _apply_price_check(place, price_check)
+    verification["enrichment"] = "live"
+    return place
+
+
+def enrich_places(
+    places: list[dict[str, Any]],
+    *,
+    start_date: str | None,
+    end_date: str | None,
+    overpass_payload: dict[str, Any] | None = None,
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Enrich every place sequentially; return places + summary counts."""
+    enriched: list[dict[str, Any]] = []
+    hours_ok = 0
+    prices_ok = 0
+    for place in places:
+        item = enrich_place_hours_prices(
+            place,
+            start_date=start_date,
+            end_date=end_date,
+            overpass_payload=overpass_payload,
+        )
+        verification = item.get("verification") or {}
+        if verification.get("hours_verified"):
+            hours_ok += 1
+        if verification.get("price_verified"):
+            prices_ok += 1
+        enriched.append(item)
+    summary = {
+        "verify_mode": verify_mode(),
+        "count": len(enriched),
+        "hours_ok": hours_ok,
+        "prices_ok": prices_ok,
+    }
+    return enriched, summary
