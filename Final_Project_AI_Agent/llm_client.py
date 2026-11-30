@@ -132,6 +132,153 @@ class DemoModel:
                 )
             )
 
+        # Budget validation: use returned attraction data, not invented prices.
+        import re
+
+        budget_match = re.search(
+            r"(?:budget(?: of| is)?|under|up to)\s*\$([0-9,]+)",
+            user_text,
+        )
+
+        if budget_match and "validate_budget" not in called:
+            attraction_observation = next(
+                (
+                    m for m in messages
+                    if m.get("role") == "tool"
+                    and m.get("name") == "attractions_subagent"
+                ),
+                None,
+            )
+
+            if attraction_observation is not None:
+                attraction_data = json.loads(
+                    attraction_observation["content"]
+                )
+                places = attraction_data.get("places", [])
+
+                # Example selection: first three returned attractions.
+                selected = [
+                    {
+                        "name": place.get("name", "Unknown"),
+                        "estimated_cost_usd": place.get(
+                            "estimated_cost_usd"
+                        ),
+                        "child_cost_usd": place.get(
+                            "child_cost_usd"
+                        ),
+                    }
+                    for place in places[:3]
+                ]
+
+                adults_match = re.search(
+                    r"(\d+)\s+adults?", user_text
+                )
+                children_match = re.search(
+                    r"(\d+)\s+(?:children|child|kids?)",
+                    user_text,
+                )
+
+                targets.append(
+                    (
+                        "validate_budget",
+                        {
+                            "attractions": selected,
+                            "budget_usd": float(
+                                budget_match.group(1).replace(",", "")
+                            ),
+                            "adults": (
+                                int(adults_match.group(1))
+                                if adults_match else 1
+                            ),
+                            "children": (
+                                int(children_match.group(1))
+                                if children_match else 0
+                            ),
+                            "transportation_usd": None,
+                            "food_usd": None,
+                            "accommodation_usd": None,
+                        },
+                    )
+                )
+
+
+        # Schedule validation: propose sample visit slots.
+        # These are planning assumptions, not verified reservations or hours.
+        if wants_plan and "validate_schedule" not in called:
+            attraction_observation = next(
+                (
+                    m for m in messages
+                    if m.get("role") == "tool"
+                    and m.get("name") == "attractions_subagent"
+                ),
+                None,
+            )
+
+            if (
+                attraction_observation is not None
+                and date_resolution.status == "resolved"
+            ):
+                attraction_data = json.loads(
+                    attraction_observation["content"]
+                )
+                places = attraction_data.get("places", [])
+
+                slots = [
+                    ("10:00", "11:30"),
+                    ("12:30", "14:00"),
+                    ("15:00", "16:30"),
+                ]
+
+                activities = []
+
+                from tools.schedule_validator import parse_published_hours
+
+                visit_date = date_resolution.start_date.isoformat()
+
+                for place, (start, end) in zip(places[:3], slots):
+                    activity = {
+                        "name": place.get("name", "Unknown attraction"),
+                        "date": visit_date,
+                        "start_time": start,
+                        "end_time": end,
+                    }
+
+                    verification = place.get("verification") or {}
+                    official_hours = verification.get("official_hours") or {}
+                    day_record = official_hours.get(visit_date) or {}
+
+                    if verification.get("hours_verified") is True:
+                        official_status = day_record.get("status")
+
+                        if official_status in (
+                            "scheduled_open",
+                            "scheduled_closed",
+                        ):
+                            activity["official_schedule_status"] = (
+                                official_status
+                            )
+                            activity["date_specific_confirmed"] = (
+                                verification.get(
+                                    "date_specific_confirmed", False
+                                ) is True
+                            )
+
+                        if official_status == "scheduled_open":
+                            parsed = parse_published_hours(
+                                day_record.get("hours")
+                            )
+
+                            if parsed:
+                                activity.update(parsed)
+
+                    activities.append(activity)
+
+                if activities:
+                    targets.append((
+                        "validate_schedule",
+                        {"activities": activities},
+                    ))
+
         pending = [(n, a) for n, a in targets if n not in called]
         if pending:
             name, args = pending[0]
@@ -190,6 +337,73 @@ class DemoModel:
                         lines.append(f"  - {route.get('destination')}: {status}{dur_txt}")
                     if data.get("attribution"):
                         lines.append(f"- Transit attribution: {data.get('attribution')}")
+                if item.get("name") == "validate_schedule":
+                    lines.append("- Schedule validation:")
+                    lines.append(
+                        f"  - Status: {data.get('status')}"
+                    )
+                    lines.append(
+                        f"  - Activities checked: "
+                        f"{data.get('activities_checked')}"
+                    )
+
+                    for conflict in data.get("conflicts", []):
+                        lines.append(
+                            f"  - Conflict: {conflict}"
+                        )
+
+                    for warning in data.get("warnings", []):
+                        lines.append(
+                            f"  - Warning: {warning}"
+                        )
+
+                    if data.get("status") == "valid":
+                        lines.append(
+                            "  - Schedule passed the available checks."
+                        )
+                    else:
+                        lines.append(
+                            "  - Schedule is NOT fully verified; "
+                            "review conflicts or missing information."
+                        )
+
+                if item.get("name") == "validate_budget":
+                    lines.append("- Budget validation:")
+                    lines.append(
+                        f"  - Budget: ${data.get('budget_usd')}"
+                    )
+                    lines.append(
+                        f"  - Known expenses: ${data.get('known_total_usd')}"
+                    )
+                    lines.append(
+                        f"  - Remaining after known expenses: "
+                        f"${data.get('remaining_usd')}"
+                    )
+                    lines.append(
+                        f"  - Status: {data.get('status')}"
+                    )
+
+                    missing = data.get("missing_prices", [])
+                    unknown = data.get("unknown_expenses", [])
+
+                    if missing:
+                        lines.append(
+                            f"  - Missing admission prices: "
+                            f"{'; '.join(missing)}"
+                        )
+
+                    if unknown:
+                        lines.append(
+                            f"  - Unknown expenses: "
+                            f"{', '.join(unknown)}"
+                        )
+
+                    if not data.get("within_budget_confirmed"):
+                        lines.append(
+                            "  - Affordability is NOT confirmed; "
+                            "additional costs may apply."
+                        )
+
                 if data.get("conflicts"):
                     lines.append(f"- Conflicts: {'; '.join(data['conflicts'])}")
             lines.append("For Milestone 2 grading, set AGENT_MODE=openai and capture a real LLM trace.")

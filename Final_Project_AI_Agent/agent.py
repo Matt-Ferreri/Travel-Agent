@@ -333,6 +333,36 @@ def _compact_tool_observation(result: dict[str, Any], max_places: int = 8) -> di
     if not isinstance(result, dict):
         return {"value": str(result)[:500]}
 
+    # Preserve budget validation results for the LLM.
+    if "budget_usd" in result and "known_total_usd" in result:
+        return {
+            "budget_usd": result.get("budget_usd"),
+            "known_total_usd": result.get("known_total_usd"),
+            "remaining_usd": result.get("remaining_usd"),
+            "admission_total_usd": result.get("admission_total_usd"),
+            "status": result.get("status"),
+            "estimate_complete": result.get("estimate_complete"),
+            "within_budget_confirmed": result.get(
+                "within_budget_confirmed"
+            ),
+            "missing_prices": result.get("missing_prices", []),
+            "unknown_expenses": result.get("unknown_expenses", []),
+            "attraction_costs": result.get("attraction_costs", [])[:8],
+        }
+
+    # Preserve schedule validation results for the LLM.
+    if (
+        "activities_checked" in result
+        and "schedule_valid" in result
+    ):
+        return {
+            "status": result.get("status"),
+            "activities_checked": result.get("activities_checked"),
+            "schedule_valid": result.get("schedule_valid"),
+            "conflicts": result.get("conflicts", [])[:20],
+            "warnings": result.get("warnings", [])[:20],
+        }
+
     if result.get("subagent") == "weather":
         return {
             "subagent": "weather",
