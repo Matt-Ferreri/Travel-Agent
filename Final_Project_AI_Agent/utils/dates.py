@@ -86,12 +86,24 @@ class TripDateResolution:
         span = (self.end_date - today).days + 1
         return max(1, min(7, span))
 
+    def weekday_labels(self) -> list[dict[str, str]]:
+        """ISO date + weekday name for each day in the resolved window."""
+        if not self.start_date or not self.end_date:
+            return []
+        out: list[dict[str, str]] = []
+        cur = self.start_date
+        while cur <= self.end_date:
+            out.append({"date": cur.isoformat(), "weekday": cur.strftime("%A")})
+            cur += timedelta(days=1)
+        return out
+
     def to_dict(self) -> dict[str, Any]:
         return {
             "status": self.status,
             "start_date": self.start_date.isoformat() if self.start_date else None,
             "end_date": self.end_date.isoformat() if self.end_date else None,
             "trip_dates": self.trip_dates,
+            "weekday_labels": self.weekday_labels(),
             "label": self.label,
             "reason": self.reason,
             "source": self.source,
@@ -256,6 +268,11 @@ def _extract_relative_dates(text: str, today: date) -> tuple[date, date, str] | 
         day = today + timedelta(days=n)
         return day, day, f"in {n} day" + ("s" if n != 1 else "")
 
+    # "next few days" ≈ next 3 days (including today)
+    if re.search(r"\b(?:for\s+|over\s+)?(?:the\s+)?next\s+few\s+days?\b", lowered):
+        end = today + timedelta(days=2)
+        return today, end, "next few days"
+
     # "next 3 days" / "for the next 3 days" / "over the next 3 days"
     next_n = re.search(r"\b(?:for\s+|over\s+)?(?:the\s+)?next\s+(\d+)\s+days?\b", lowered)
     if next_n:
@@ -292,6 +309,18 @@ def planning_needs_dates(text: str) -> bool:
     return any(hint in lowered for hint in _PLANNING_HINTS)
 
 
+def format_window_with_weekdays(start: date, end: date) -> str:
+    """Authoritative calendar label so the LLM does not invent weekday names."""
+    if start == end:
+        return f"{start.isoformat()} ({start.strftime('%A')})"
+    days: list[str] = []
+    cur = start
+    while cur <= end:
+        days.append(f"{cur.isoformat()} ({cur.strftime('%A')})")
+        cur += timedelta(days=1)
+    return " → ".join(days)
+
+
 def _finalize_window(
     start: date,
     end: date,
@@ -321,11 +350,12 @@ def _finalize_window(
             ),
             source=source,
         )
+    weekday_label = format_window_with_weekdays(start, end)
     return TripDateResolution(
         status="resolved",
         start_date=start,
         end_date=end,
-        label=label or f"{start.isoformat()} to {end.isoformat()}",
+        label=label or weekday_label,
         reason=reason,
         source=source,
     )
@@ -353,8 +383,8 @@ def resolve_trip_dates(text: str, today: date | None = None) -> TripDateResoluti
             end,
             today=today,
             source="explicit",
-            reason="Using the specific dates from your request.",
-            label=f"{start.isoformat()} to {end.isoformat()}",
+            reason="Using the specific dates from your request. Weekday names below are authoritative.",
+            label=format_window_with_weekdays(start, end),
         )
 
     relative = _extract_relative_dates(text, today)
@@ -365,8 +395,8 @@ def resolve_trip_dates(text: str, today: date | None = None) -> TripDateResoluti
             end,
             today=today,
             source="relative",
-            reason=f"Interpreted relative date phrase as {rel_label}.",
-            label=f"{rel_label} ({start.isoformat()} to {end.isoformat()})",
+            reason=f"Interpreted relative date phrase as {rel_label}. Weekday names below are authoritative.",
+            label=f"{rel_label}: {format_window_with_weekdays(start, end)}",
         )
 
     if re.search(r"\bweekends?\b", text, re.IGNORECASE):
@@ -376,8 +406,8 @@ def resolve_trip_dates(text: str, today: date | None = None) -> TripDateResoluti
             end,
             today=today,
             source="weekend",
-            reason="Interpreted 'weekend' as the upcoming Saturday–Sunday.",
-            label=f"upcoming weekend ({start.isoformat()} to {end.isoformat()})",
+            reason="Interpreted 'weekend' as the upcoming Saturday–Sunday. Weekday names below are authoritative.",
+            label=f"upcoming weekend: {format_window_with_weekdays(start, end)}",
         )
 
     if planning_needs_dates(text):

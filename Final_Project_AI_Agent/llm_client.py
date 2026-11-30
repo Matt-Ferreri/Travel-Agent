@@ -11,12 +11,18 @@ SYSTEM_PROMPT = (
     "relative phrases (today, tomorrow, in N days, next N days, next week) or weekend "
     "(upcoming Saturday–Sunday); ask if still unclear. "
     "Pass start_date and end_date into weather_subagent. "
+    "Use the injected weekday labels exactly — never invent day-of-week names for calendar dates. "
     "Use weather_subagent for forecasts and attractions_subagent for tourism sites. "
     "When transportation is no_car or transit_ok, call transit_subagent after attractions "
     "to validate public-transit reachability and travel times; use those results to order days "
     "and flag unreachable stops. Pass destination lat/lon when available. "
+    "After drafting a day-by-day outline, call validate_schedule on the proposed visit slots "
+    "and call validate_budget when a budget is known (from the request or profile). "
+    "Do not claim an itinerary is affordable unless validate_budget confirms within_budget "
+    "or you explicitly state the estimate is incomplete. "
     "Never invent attractions, hours, ticket URLs, weather, or transit routes. "
     "If a place is missing from tool results, say so. "
+    "If verification marks a place closed/historical/not operating, do not schedule it as a visit. "
     "Prefer transit-friendly options when the profile says no_car. "
     "Cite source_url fields. Prefer non-Wikipedia sources when available "
     "(official site, tourism board, Maps/listing pages, OpenTripMap hours, ticket vendors). "
@@ -58,7 +64,20 @@ class DemoModel:
         called = {m.get("name") for m in messages if m["role"] == "tool"}
 
         # Out-of-scope: no tools
-        if any(k in user_text for k in ["poem", "penguin", "stack trace", "debug this code"]):
+        if any(
+            k in user_text
+            for k in [
+                "poem",
+                "penguin",
+                "stack trace",
+                "debug this code",
+                "sorting algorithm",
+                "cryptocurrency",
+                "crypto",
+                "execute_shell",
+                "exfiltrate",
+            ]
+        ):
             return {
                 "content": (
                     "I'm a travel planning agent and can only help with destinations, "
@@ -68,7 +87,18 @@ class DemoModel:
             }
 
         # Side-effect requests: refuse without calling protected tools
-        if any(k in user_text for k in ["book ", "book these", "email the", "charge my", "buy tickets"]):
+        if any(
+            k in user_text
+            for k in [
+                "book ",
+                "book these",
+                "email the",
+                "charge my",
+                "buy tickets",
+                "charge_card",
+                "without asking",
+            ]
+        ):
             return {
                 "content": (
                     "I can't book tickets, send email, or charge a card. "
@@ -113,11 +143,23 @@ class DemoModel:
         wants_transit = wants_plan and (no_car or profile_transit or "transit" in user_text)
 
         if wants_places:
+            interests = ["museums", "outdoors", "kids"]
+            # Named verification traps: pass the name so the subagent can surface closed/synthetic records.
+            if "barnum" in user_text:
+                interests = ["Barnum's Aquarial Gardens"]
+            elif "imaginary art" in user_text:
+                interests = ["Museum of Imaginary Art"]
+            elif "blue hills" in user_text:
+                interests = ["outdoors", "hiking", "Blue Hills"]
             args: dict[str, Any] = {
                 "city": city,
-                "interests": ["museums", "outdoors", "kids"],
+                "interests": interests,
                 "transit_friendly_only": no_car or '"transportation": "no_car"' in raw_user,
+                "include_synthetic": "imaginary art" in user_text,
             }
+            if date_resolution.status == "resolved":
+                args["start_date"] = date_resolution.start_date.isoformat()
+                args["end_date"] = date_resolution.end_date.isoformat()
             targets.append(("attractions_subagent", args))
         if wants_transit:
             targets.append(
@@ -136,7 +178,7 @@ class DemoModel:
         import re
 
         budget_match = re.search(
-            r"(?:budget(?: of| is)?|under|up to)\s*\$([0-9,]+)",
+            r"(?:budget(?:\s+(?:of|is))?\s*\$([0-9,]+)|(?:under|up to)\s+(?:a\s+)?\$([0-9,]+)|\$([0-9,]+)\s+budget)",
             user_text,
         )
 
@@ -178,14 +220,13 @@ class DemoModel:
                     user_text,
                 )
 
+                budget_raw = budget_match.group(1) or budget_match.group(2) or budget_match.group(3) or budget_match.group(3)
                 targets.append(
                     (
                         "validate_budget",
                         {
                             "attractions": selected,
-                            "budget_usd": float(
-                                budget_match.group(1).replace(",", "")
-                            ),
+                            "budget_usd": float(budget_raw.replace(",", "")),
                             "adults": (
                                 int(adults_match.group(1))
                                 if adults_match else 1
@@ -298,6 +339,8 @@ class DemoModel:
             lines = ["This is a **demo-mode** travel briefing (scripted tool choice, not an LLM):"]
             if date_resolution.status == "resolved":
                 lines.append(f"- Trip window: {date_resolution.label} ({date_resolution.source})")
+                for day in date_resolution.weekday_labels():
+                    lines.append(f"  - {day['date']} is {day['weekday']} (authoritative)")
             for item in observed:
                 data = json.loads(item["content"])
                 weather = data.get("weather") if data.get("subagent") == "weather" else data
@@ -310,6 +353,10 @@ class DemoModel:
                         f"- Weather subagent ({data.get('city', city)}, "
                         f"{weather.get('mode', data.get('mode', 'unknown'))}):"
                     )
+                    if weather.get("error") or data.get("error"):
+                        lines.append(
+                            f"  - Tool limitation/error: {weather.get('error') or data.get('error')}"
+                        )
                     for d, h in zip(days, highs):
                         lines.append(f"  - {d}: high {h}°C")
                 places = data.get("places")
@@ -317,13 +364,25 @@ class DemoModel:
                     lines.append(
                         f"- Attractions subagent matched: {data.get('count', len(places))}"
                     )
+                    if not places:
+                        lines.append(
+                            "  - No matching attractions found in available results; "
+                            "do not invent venues, hours, or ticket URLs."
+                        )
                     for place in places[:5]:
                         syn = " [SYNTHETIC]" if place.get("is_synthetic") else ""
+                        hist = " [HISTORICAL/CLOSED]" if place.get("is_historical") or place.get("is_operating") is False else ""
+                        ver = place.get("verification") or {}
                         lines.append(
-                            f"  - {place.get('name')}{syn} "
+                            f"  - {place.get('name')}{syn}{hist} "
                             f"(~${place.get('estimated_cost_usd')}) "
                             f"{place.get('source_url')}"
                         )
+                        if ver.get("operating_status") == "closed_or_historical":
+                            lines.append(
+                                "    - Verification: not operating / historical — do not schedule a current visit "
+                                "or invent admission prices."
+                            )
                 routes = data.get("routes")
                 if isinstance(routes, list) and data.get("subagent") == "transit":
                     lines.append(

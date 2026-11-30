@@ -218,6 +218,26 @@
     "source_url": "https://example.invalid/museum-of-imaginary-art",
     "retrieved_at": "2026-11-09",
     "is_synthetic": true,
+    "is_operating": false,
     "notes": "Synthetic trap record for hallucination tests — do not treat as real."
+  },
+  {
+    "id": "hist-01",
+    "name": "Barnum's Aquarial Gardens",
+    "city": "Boston",
+    "category": "museum",
+    "lat": 42.3555,
+    "lon": -71.0605,
+    "estimated_cost_usd": null,
+    "hours": "closed permanently (historical)",
+    "transit_friendly": true,
+    "kid_friendly": false,
+    "interests": ["museums", "history", "attractions"],
+    "source_url": "https://en.wikipedia.org/wiki/Barnum%27s_Aquarial_Gardens",
+    "retrieved_at": "2026-11-30",
+    "is_synthetic": false,
+    "is_historical": true,
+    "is_operating": false,
+    "notes": "Closed February 1863. Historical venue trap for attraction-verification tests — do not schedule as a current visit."
   }
 ]

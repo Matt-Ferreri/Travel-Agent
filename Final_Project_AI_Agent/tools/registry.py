@@ -106,7 +106,10 @@ _PLACES_PARAMS = {
         "interests": {
             "type": "array",
             "items": {"type": "string"},
-            "description": "Optional interest keywords, e.g. museums, outdoors, kids",
+            "description": (
+                "Optional interest keywords, e.g. museums, outdoors, kids. "
+                "May also include a specific place name to verify."
+            ),
         },
         "transit_friendly_only": {
             "type": "boolean",
@@ -115,6 +118,14 @@ _PLACES_PARAMS = {
         "include_synthetic": {
             "type": "boolean",
             "description": "If true, include synthetic/fictional trap records (fixture mode only)",
+        },
+        "start_date": {
+            "type": "string",
+            "description": "Trip start date YYYY-MM-DD for hours verification",
+        },
+        "end_date": {
+            "type": "string",
+            "description": "Trip end date YYYY-MM-DD for hours verification",
         },
     },
     "required": ["city"],
@@ -311,7 +322,46 @@ TOOL_SCHEMAS = [
         }
     },
 
-    {'type': 'function', 'function': {'name': 'validate_schedule', 'description': 'Validate a proposed travel itinerary for overlapping activities, invalid visit times, and opening-hour violations. Flag missing opening hours instead of assuming availability.', 'parameters': {'type': 'object', 'properties': {'activities': {'type': 'array', 'description': 'Scheduled itinerary activities.', 'items': {'type': 'object', 'properties': {'name': {'type': 'string'}, 'date': {'type': 'string'}, 'start_time': {'type': 'string'}, 'end_time': {'type': 'string'}, 'opening_time': {'type': 'string'}, 'closing_time': {'type': 'string'}}, 'required': ['name', 'date', 'start_time', 'end_time']}}}, 'required': ['activities']}}},
+    {
+        "type": "function",
+        "function": {
+            "name": "validate_schedule",
+            "description": (
+                "Validate a proposed travel itinerary for overlapping activities, invalid "
+                "visit times, and opening-hour violations. Flag missing opening hours "
+                "instead of assuming availability. Pass official_schedule_status when "
+                "attraction verification provided scheduled_open/scheduled_closed."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "activities": {
+                        "type": "array",
+                        "description": "Scheduled itinerary activities.",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "name": {"type": "string"},
+                                "date": {"type": "string", "description": "YYYY-MM-DD"},
+                                "start_time": {"type": "string", "description": "HH:MM"},
+                                "end_time": {"type": "string", "description": "HH:MM"},
+                                "opening_time": {"type": "string"},
+                                "closing_time": {"type": "string"},
+                                "official_schedule_status": {
+                                    "type": "string",
+                                    "description": "scheduled_open | scheduled_closed | unknown",
+                                },
+                                "date_specific_confirmed": {"type": "boolean"},
+                            },
+                            "required": ["name", "date", "start_time", "end_time"],
+                        },
+                    }
+                },
+                "required": ["activities"],
+                "additionalProperties": False,
+            },
+        },
+    },
 ]
 
 
@@ -723,6 +773,9 @@ def _lookup_places_fixture(
             continue
         if not include_synthetic and place.get("is_synthetic"):
             continue
+        # Closed/historical venues stay out of default recommendations.
+        if place.get("is_operating") is False or place.get("is_historical"):
+            continue
         if category and str(place.get("category", "")).lower() != category:
             continue
         if transit_friendly_only and not place.get("transit_friendly", False):
@@ -756,6 +809,24 @@ def _lookup_places_fixture(
         "places": matched,
         "note": note,
     }
+
+
+def lookup_closed_or_named_place(city: str, name_query: str) -> dict[str, Any] | None:
+    """Fetch a closed/historical/synthetic fixture place by name for verification tests."""
+    city_key = _normalize_city(city)
+    needle = (name_query or "").strip().lower()
+    if not city_key or not needle:
+        return None
+    for place in _load_places():
+        place_city = str(place.get("city", "")).lower()
+        city_ok = place_city == city_key or (
+            city_key == "boston" and place_city in {"boston", "cambridge"}
+        )
+        if not city_ok:
+            continue
+        if needle in str(place.get("name", "")).lower():
+            return place
+    return None
 
 
 def lookup_places(

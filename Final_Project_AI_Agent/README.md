@@ -16,7 +16,7 @@ LLM-driven agent that helps plan trips using weather + places tools, with a repe
 - Offline demo mode for tests (scripted — not the graded baseline)
 - Optional OpenAI-compatible tool-calling path (`AGENT_MODE=openai`)
 - Execution tree + JSON traces under `data/traces/`
-- Eval prompts in `eval/cases_m2.json`
+- Validators: `validate_budget`, `validate_schedule`, attraction operating-status checks, authoritative weekday labels
 
 Food/hotel booking features are **deferred stretch** (see `docs/MILESTONE2.md`); Milestone 2 focus is weather + places + itinerary.
 
@@ -29,7 +29,6 @@ py -m venv .venv
 python -m pip install -r requirements.txt
 Copy-Item .env.example .env
 python -m unittest discover -s tests -v
-python -m eval.run_eval
 streamlit run app.py
 ```
 
@@ -70,7 +69,6 @@ streamlit run app.py
 | `memory/store.py` | Preference persistence |
 | `data/processed/places.json` | Curated attractions |
 | `data/raw/` | Weather + transit fixture snapshots |
-| `eval/` | Cases + runner |
 | `docs/MILESTONE2.md` | Diagram labels + component plan |
 | `subagents/` | Weather, attractions, and transit subagents |
 

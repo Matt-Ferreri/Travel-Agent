@@ -62,7 +62,7 @@ def _apply_transport_prefs(
 def run_agent(prompt: str, profile: dict | None = None, model: Any = None, max_steps: int | None = None) -> dict:
     """Return {answer, trace, stopped_reason, trace_id, duration_ms, execution_tree}; bounded tool calls."""
     model = model or get_model()
-    max_steps = max_steps if max_steps is not None else int(os.getenv("MAX_AGENT_STEPS", "5"))
+    max_steps = max_steps if max_steps is not None else int(os.getenv("MAX_AGENT_STEPS", "8"))
     if max_steps < 1:
         raise ValueError("max_steps must be >= 1")
 
@@ -77,11 +77,17 @@ def run_agent(prompt: str, profile: dict | None = None, model: Any = None, max_s
         f"User request: {prompt}",
     ]
     if date_resolution.status == "resolved":
+        weekday_bits = ", ".join(
+            f"{d['date']}={d['weekday']}" for d in date_resolution.weekday_labels()
+        )
         user_parts.append(
-            "Resolved trip window (authoritative — use these dates for weather): "
+            "Resolved trip window (authoritative — use these dates and weekday names; "
+            "do not invent different weekdays): "
             f"{date_resolution.label}. "
+            f"Weekdays: {weekday_bits}. "
             f"Pass start_date={date_resolution.start_date.isoformat()} "
-            f"end_date={date_resolution.end_date.isoformat()} to weather_subagent. "
+            f"end_date={date_resolution.end_date.isoformat()} to weather_subagent / "
+            "attractions_subagent / validate_schedule. "
             f"{date_resolution.reason}"
         )
     if skill:
@@ -401,6 +407,9 @@ def _compact_tool_observation(result: dict[str, Any], max_places: int = 8) -> di
                         "price_verified": (
                             place.get("verification") or {}
                         ).get("price_verified", False),
+                        "operating_status": (
+                            place.get("verification") or {}
+                        ).get("operating_status", "assumed_operating"),
                         "verification_status": (
                             place.get("verification") or {}
                         ).get("verification_status", "unverified"),
@@ -423,6 +432,8 @@ def _compact_tool_observation(result: dict[str, Any], max_places: int = 8) -> di
                             .get("source_url")
                         ),
                     },
+                    "is_historical": place.get("is_historical"),
+                    "is_operating": place.get("is_operating"),
                     "transit_friendly": place.get("transit_friendly"),
                     "kid_friendly": place.get("kid_friendly"),
                     "interests": place.get("interests"),

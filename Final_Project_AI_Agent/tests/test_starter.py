@@ -14,6 +14,9 @@ from agent import run_agent, format_execution_tree
 from permissions.policy import check_tool
 from memory.store import load_profile, save_profile
 from tools.registry import lookup_places, get_weather, execute_tool, plan_transit_route, _resolve_city_coords
+from tools.budget_validator import validate_budget
+from tools.schedule_validator import validate_schedule
+from tools.attraction_verification import annotate_attraction
 from skills.loader import select_skill_for_prompt, list_skills
 from mcp_integration.client import list_mcp_tools
 from utils.dates import resolve_trip_dates, upcoming_weekend
@@ -25,9 +28,13 @@ class TravelBaselineTests(unittest.TestCase):
         self.assertEqual(result["stopped_reason"], "completed")
         self.assertTrue(result.get("trace_id"))
         tools = [e["tool"] for e in result["trace"] if e.get("event") == "tool_call"]
-        self.assertEqual(tools, ["weather_subagent", "attractions_subagent", "transit_subagent"])
+        self.assertEqual(
+            tools,
+            ["weather_subagent", "attractions_subagent", "transit_subagent", "validate_schedule"],
+        )
         self.assertIn("demo-mode", result["answer"].lower())
         self.assertIn("transit", result["answer"].lower())
+        self.assertIn("schedule", result["answer"].lower())
         skill_events = [e for e in result["trace"] if e.get("event") == "skill_invoke"]
         self.assertEqual(len(skill_events), 1)
         self.assertEqual(skill_events[0]["skill"], "itinerary_planning")
@@ -172,6 +179,8 @@ class TravelBaselineTests(unittest.TestCase):
         self.assertEqual(check_tool("weather_subagent").status, "allowed")
         self.assertEqual(check_tool("attractions_subagent").status, "allowed")
         self.assertEqual(check_tool("transit_subagent").status, "allowed")
+        self.assertEqual(check_tool("validate_budget").status, "allowed")
+        self.assertEqual(check_tool("validate_schedule").status, "allowed")
 
     def test_skill_loader(self):
         self.assertIn("itinerary_planning", list_skills())
@@ -289,6 +298,88 @@ class TravelBaselineTests(unittest.TestCase):
         self.assertTrue(by_name["Museum of Fine Arts, Boston"].get("reachable"))
         self.assertFalse(by_name["Blue Hills Reservation overlook hike"].get("reachable"))
         self.assertTrue(any("Blue Hills" in c for c in transit.get("conflicts") or []))
+
+    def test_validate_budget_incomplete_and_over(self):
+        incomplete = validate_budget(
+            attractions=[{"name": "MFA", "estimated_cost_usd": 32}],
+            budget_usd=100,
+            adults=2,
+            children=1,
+            transportation_usd=None,
+            food_usd=None,
+        )
+        self.assertEqual(incomplete["status"], "incomplete_estimate")
+        self.assertFalse(incomplete["within_budget_confirmed"])
+        self.assertIn("transportation_usd", incomplete["unknown_expenses"])
+
+        over = validate_budget(
+            attractions=[{"name": "MFA", "estimated_cost_usd": 32, "child_cost_usd": 0}],
+            budget_usd=20,
+            adults=2,
+            children=0,
+            transportation_usd=0,
+            food_usd=0,
+            accommodation_usd=0,
+        )
+        self.assertEqual(over["status"], "over_budget")
+
+    def test_validate_schedule_overlap_and_hours(self):
+        result = validate_schedule(
+            [
+                {
+                    "name": "A",
+                    "date": "2026-11-28",
+                    "start_time": "10:00",
+                    "end_time": "12:00",
+                    "opening_time": "09:00",
+                    "closing_time": "17:00",
+                },
+                {
+                    "name": "B",
+                    "date": "2026-11-28",
+                    "start_time": "11:00",
+                    "end_time": "13:00",
+                    "opening_time": "09:00",
+                    "closing_time": "17:00",
+                },
+            ]
+        )
+        self.assertEqual(result["status"], "conflicts_found")
+        self.assertFalse(result["schedule_valid"])
+        self.assertTrue(any("overlaps" in c for c in result["conflicts"]))
+
+    def test_closed_attraction_annotation(self):
+        annotated = annotate_attraction(
+            {
+                "name": "Barnum's Aquarial Gardens",
+                "is_historical": True,
+                "is_operating": False,
+                "source_url": "https://en.wikipedia.org/wiki/Barnum%27s_Aquarial_Gardens",
+            }
+        )
+        self.assertEqual(annotated["verification"]["operating_status"], "closed_or_historical")
+        self.assertEqual(annotated["verification"]["verification_status"], "not_operating")
+
+    def test_weekday_labels_authoritative(self):
+        # 2026-11-16 is Monday, not Friday.
+        resolved = resolve_trip_dates(
+            "Plan Boston 2026-11-28 to 2026-11-29",
+            today=date(2026, 11, 25),
+        )
+        self.assertEqual(resolved.status, "resolved")
+        labels = {d["date"]: d["weekday"] for d in resolved.weekday_labels()}
+        self.assertEqual(labels["2026-11-28"], "Saturday")
+        self.assertEqual(labels["2026-11-29"], "Sunday")
+        self.assertIn("Saturday", resolved.label)
+
+    def test_budget_tool_in_demo_plan(self):
+        result = run_agent(
+            "Plan tomorrow in Boston with museums under a $500 budget for 2 adults",
+            max_steps=8,
+        )
+        tools = [e["tool"] for e in result["trace"] if e.get("event") == "tool_call"]
+        self.assertIn("validate_budget", tools)
+        self.assertIn("validate_schedule", tools)
 
     def test_block_unauthorized_model_tool_call(self):
         class RogueModel:

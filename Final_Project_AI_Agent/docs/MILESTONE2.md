@@ -12,7 +12,6 @@ Team: Matthew Ferreri, Aashra Amatya
 - Permissions gate before tool execution
 - Persistent synthetic trip preferences (`data/profile.json` when saved)
 - Execution tree + JSON trace (`data/traces/*.tree.txt` and `*.json`)
-- First 6 evaluation prompts in `eval/cases_m2.json`
 
 ## Run commands (Windows PowerShell)
 
@@ -24,7 +23,6 @@ python -m pip install -r requirements.txt
 Copy-Item .env.example .env
 # Edit .env: set AGENT_MODE=openai and OPENAI_API_KEY for the graded baseline
 python -m unittest discover -s tests -v
-python -m eval.run_eval
 streamlit run app.py
 ```
 
@@ -60,13 +58,9 @@ Draw solid boxes for Built, dashed for Planned. Arrows: User → UI → `run_age
 |-----------|------|
 | **Subagent** | One `destination_research_subagent` first: city + interests → ranked places with sources. Main agent assembles the itinerary. (Second logistics subagent is stretch.) |
 | **Skill** | Reusable itinerary procedure: load prefs → weather → places → schedule/opening-hours check → budget check → cite sources; log skill name in the trace. |
-| **MCP** | Expose weather (or places) through a real MCP server so at least one tool crosses the MCP boundary; keep fixture for offline eval. |
+| **MCP** | Expose weather (or places) through a real MCP server so at least one tool crosses the MCP boundary; keep fixture for offline tests. |
 | **Memory** | Persist synthetic prefs/history. Investigation: full-profile baseline vs selective retrieval on vague requests (preference satisfaction, constraint violations, clarifying questions). |
-| **Permissions** | Allow weather/places reads. Approval for save/send/book. Deny shell/charge. Show denial or approval_required in eval (case P-01). |
-
-## First 6 evaluation prompts
-
-See `eval/cases_m2.json` (N-01, N-02, R-01, H-01, M-01, P-01).
+| **Permissions** | Allow weather/places reads. Approval for save/send/book. Deny shell/charge. |
 
 ## Data inventory (initial)
 

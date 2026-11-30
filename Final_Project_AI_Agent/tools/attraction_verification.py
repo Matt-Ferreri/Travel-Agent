@@ -36,6 +36,17 @@ def annotate_attraction(place, start_date=None, end_date=None, mode="fixture"):
     if start_date and end_date and start_date > end_date:
         raise ValueError("start_date must not be after end_date")
 
+    is_operating = place.get("is_operating", True)
+    is_historical = bool(place.get("is_historical"))
+    if is_historical or is_operating is False:
+        operating_status = "closed_or_historical"
+        verification_status = "not_operating"
+        open_on_dates = "closed"
+    else:
+        operating_status = "assumed_operating"
+        verification_status = "unverified"
+        open_on_dates = "unknown"
+
     place["verification"] = {
         "checked_at": checked_at,
         "data_source": "OpenTripMap" if mode == "live" else "fixture",
@@ -43,10 +54,11 @@ def annotate_attraction(place, start_date=None, end_date=None, mode="fixture"):
         "live_data_retrieved": mode == "live",
         "hours_verified": False,
         "price_verified": False,
+        "operating_status": operating_status,
         "requested_start_date": start_date,
         "requested_end_date": end_date,
-        "open_on_requested_dates": "unknown",
-        "verification_status": "unverified",
+        "open_on_requested_dates": open_on_dates,
+        "verification_status": verification_status,
     }
 
     return place
