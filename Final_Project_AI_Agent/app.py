@@ -68,15 +68,8 @@ prompt = st.text_input(
 if st.button("Run agent"):
     try:
         result = run_agent(prompt, load_profile(PROFILE_FILE))
-        st.markdown(result["answer"])
-        st.info(
-            f"Stopped: {result['stopped_reason']} | trace_id: {result.get('trace_id')} | "
-            f"{result.get('duration_ms')} ms"
-        )
-        with st.expander("Execution tree", expanded=True):
-            st.code(result.get("execution_tree") or "(no tree)", language="text")
-        with st.expander("Agent execution trace (JSON)", expanded=False):
-            st.json(result["trace"])
+        st.session_state["last_prompt"] = prompt
+        st.session_state["last_result"] = result
         TRACE_DIR.mkdir(parents=True, exist_ok=True)
         out = TRACE_DIR / f"{result.get('trace_id', 'run')}.json"
         tree_out = TRACE_DIR / f"{result.get('trace_id', 'run')}.tree.txt"
@@ -91,9 +84,43 @@ if st.button("Run agent"):
         }
         out.write_text(json.dumps(payload, indent=2), encoding="utf-8")
         tree_out.write_text(result.get("execution_tree") or "", encoding="utf-8")
-        st.caption(f"Trace saved to {out} | tree: {tree_out}")
+        st.session_state["last_trace_path"] = str(out)
+        st.session_state["last_tree_path"] = str(tree_out)
     except Exception as exc:
+        st.session_state.pop("last_result", None)
         st.error(str(exc))
+
+last = st.session_state.get("last_result")
+if last:
+    last_prompt = st.session_state.get("last_prompt", "")
+    st.markdown(last["answer"])
+    st.info(
+        f"Stopped: {last['stopped_reason']} | trace_id: {last.get('trace_id')} | "
+        f"{last.get('duration_ms')} ms"
+    )
+    trace_id = last.get("trace_id") or "itinerary"
+    itinerary_md = (
+        f"# Travel itinerary\n\n"
+        f"**Request:** {last_prompt}\n\n"
+        f"**trace_id:** {trace_id}\n\n"
+        f"---\n\n"
+        f"{last['answer']}\n"
+    )
+    st.download_button(
+        label="Download itinerary",
+        data=itinerary_md,
+        file_name=f"itinerary_{trace_id}.md",
+        mime="text/markdown",
+    )
+    with st.expander("Execution tree", expanded=True):
+        st.code(last.get("execution_tree") or "(no tree)", language="text")
+    with st.expander("Agent execution trace (JSON)", expanded=False):
+        st.json(last["trace"])
+    if st.session_state.get("last_trace_path"):
+        st.caption(
+            f"Trace saved to {st.session_state['last_trace_path']} | "
+            f"tree: {st.session_state.get('last_tree_path', '')}"
+        )
 
 st.divider()
 st.caption(
