@@ -287,6 +287,34 @@ def _extract_relative_dates(text: str, today: date) -> tuple[date, date, str] | 
         sunday = monday + timedelta(days=6)
         return monday, sunday, "next week"
 
+    # "Friday through Sunday" / "Fri–Sun" / "Friday to Sunday"
+    range_match = re.search(
+        r"\b(?:(this|next)\s+)?(monday|tuesday|wednesday|thursday|friday|saturday|sunday|mon|tue|wed|thu|fri|sat|sun)"
+        r"\s*(?:through|thru|to|-|–|—)\s*"
+        r"(monday|tuesday|wednesday|thursday|friday|saturday|sunday|mon|tue|wed|thu|fri|sat|sun)\b",
+        lowered,
+    )
+    if range_match:
+        aliases = {
+            "mon": "monday",
+            "tue": "tuesday",
+            "wed": "wednesday",
+            "thu": "thursday",
+            "fri": "friday",
+            "sat": "saturday",
+            "sun": "sunday",
+        }
+        qualifier = (range_match.group(1) or "").strip()
+        start_name = aliases.get(range_match.group(2), range_match.group(2))
+        end_name = aliases.get(range_match.group(3), range_match.group(3))
+        force_next = qualifier == "next"
+        start = _next_weekday(today, _WEEKDAYS[start_name], force_next=force_next)
+        end = _next_weekday(start, _WEEKDAYS[end_name], force_next=False)
+        if end < start:
+            end = _next_weekday(start, _WEEKDAYS[end_name], force_next=True)
+        label = f"{(qualifier + ' ') if qualifier else ''}{start_name} through {end_name}"
+        return start, end, label.strip()
+
     # "next Friday" / "this coming Monday"
     weekday_match = re.search(
         r"\b(?:(next|this coming|coming)\s+)?(monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b",
