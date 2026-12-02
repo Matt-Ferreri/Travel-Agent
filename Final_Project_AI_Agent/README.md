@@ -16,7 +16,7 @@ LLM-driven agent that helps plan trips using weather + places tools, with a repe
 - Offline demo mode for tests (scripted — not the graded baseline)
 - Optional OpenAI-compatible tool-calling path (`AGENT_MODE=openai`)
 - Execution tree + JSON traces under `data/traces/`
-- Validators: `validate_budget`, `validate_schedule`, attraction operating-status checks, authoritative weekday labels
+- Validators: `validate_budget` (verified vs unverified/unknown admission labels; affordability only when `within_budget_confirmed`), `validate_schedule`, attraction operating-status checks, authoritative weekday labels
 - Optional live hours/prices: `VERIFY_MODE=live` enriches every attractions hit via OSM Overpass (`opening_hours`) + best-effort official-site admission scrape (free; slow OK). Default `VERIFY_MODE=fixture` stays offline for eval.
 
 Food/hotel booking features are **deferred stretch** (see `docs/MILESTONE2.md`); Milestone 2 focus is weather + places + itinerary.

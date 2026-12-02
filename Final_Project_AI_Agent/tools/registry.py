@@ -270,14 +270,21 @@ TOOL_SCHEMAS = [
             "description": (
                 "Calculate known travel expenses and compare them with "
                 "the user's trip budget. Use after selecting attractions "
-                "and estimating trip costs. Report missing prices."
+                "and estimating trip costs. Pass price_verified from "
+                "attraction verification when available. Unverified or "
+                "missing admissions keep status incomplete_estimate and "
+                "within_budget_confirmed false — report price_labels."
             ),
             "parameters": {
                 "type": "object",
                 "properties": {
                     "attractions": {
                         "type": "array",
-                        "description": "Attractions selected for the itinerary.",
+                        "description": (
+                            "Attractions selected for the itinerary. "
+                            "Include price_verified=true only when verification "
+                            "confirmed admission; otherwise leave false/omit."
+                        ),
                         "items": {
                             "type": "object",
                             "properties": {
@@ -287,7 +294,27 @@ TOOL_SCHEMAS = [
                                 },
                                 "child_cost_usd": {
                                     "type": ["number", "null"]
-                                }
+                                },
+                                "price_verified": {
+                                    "type": "boolean",
+                                    "description": (
+                                        "True only when official/live verification "
+                                        "confirmed the adult admission price."
+                                    ),
+                                },
+                                "child_price_verified": {
+                                    "type": "boolean",
+                                    "description": (
+                                        "True only when child admission was verified."
+                                    ),
+                                },
+                                "price_source": {
+                                    "type": "string",
+                                    "description": (
+                                        "Optional: verified | official | live_scrape "
+                                        "for confirmed prices; omit for estimates."
+                                    ),
+                                },
                             },
                             "required": ["name", "estimated_cost_usd"]
                         }

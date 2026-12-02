@@ -27,8 +27,11 @@ SYSTEM_PROMPT = (
     "and flag unreachable stops. Pass destination lat/lon when available. "
     "After drafting a day-by-day outline, call validate_schedule on the proposed visit slots "
     "and call validate_budget when a budget is known (from the request or profile). "
-    "Do not claim an itinerary is affordable unless validate_budget confirms within_budget "
-    "or you explicitly state the estimate is incomplete. "
+    "Do not claim an itinerary is affordable unless validate_budget returns "
+    "within_budget_confirmed true. If status is incomplete_estimate, say so and list "
+    "price_labels / missing_prices / unverified_prices. "
+    "When reporting stops, use each place's price_label "
+    "(price verified $X / price estimate (unverified) $X / price unknown). "
     "Never invent attractions, hours, ticket URLs, weather, or transit routes. "
     "If a place is missing from tool results, say so. "
     "If verification marks a place closed/historical/not operating, do not schedule it as a visit. "
@@ -44,7 +47,9 @@ SYSTEM_PROMPT = (
     "opening hours and admission prices over fixture estimates or unverified listings. "
     "Use official_hours for the requested travel dates when hours_verified is true. "
     "Use estimated_cost_usd as the verified adult general admission price only when "
-    "price_verified is true; account for traveler ages and ticket categories when available. "
+    "price_verified is true; otherwise label it as estimate (unverified) or unknown. "
+    "When calling validate_budget, pass price_verified from attraction verification. "
+    "Account for traveler ages and ticket categories when available. "
     "Treat scheduled_open as a published regular schedule, not confirmation of "
     "date-specific opening, special closures, or ticket availability. "
     "Never describe an attraction as confirmed open unless date-specific confirmation exists. "
@@ -218,6 +223,12 @@ class DemoModel:
                         "child_cost_usd": place.get(
                             "child_cost_usd"
                         ),
+                        "price_verified": bool(
+                            place.get("price_verified")
+                            or (place.get("verification") or {}).get(
+                                "price_verified", False
+                            )
+                        ),
                     }
                     for place in places[:3]
                 ]
@@ -383,9 +394,18 @@ class DemoModel:
                         syn = " [SYNTHETIC]" if place.get("is_synthetic") else ""
                         hist = " [HISTORICAL/CLOSED]" if place.get("is_historical") or place.get("is_operating") is False else ""
                         ver = place.get("verification") or {}
+                        price_label = place.get("price_label")
+                        if not price_label:
+                            cost = place.get("estimated_cost_usd")
+                            if cost is None:
+                                price_label = "price unknown"
+                            elif ver.get("price_verified") or place.get("price_verified"):
+                                price_label = f"price verified ${cost}"
+                            else:
+                                price_label = f"price estimate (unverified) ${cost}"
                         lines.append(
                             f"  - {place.get('name')}{syn}{hist} "
-                            f"(~${place.get('estimated_cost_usd')}) "
+                            f"({price_label}) "
                             f"{place.get('source_url')}"
                         )
                         if ver.get("operating_status") == "closed_or_historical":
@@ -442,7 +462,12 @@ class DemoModel:
                         f"  - Budget: ${data.get('budget_usd')}"
                     )
                     lines.append(
-                        f"  - Known expenses: ${data.get('known_total_usd')}"
+                        f"  - Known expenses (incl. unverified estimates): "
+                        f"${data.get('known_total_usd')}"
+                    )
+                    lines.append(
+                        f"  - Verified expenses only: "
+                        f"${data.get('verified_known_total_usd')}"
                     )
                     lines.append(
                         f"  - Remaining after known expenses: "
@@ -452,13 +477,23 @@ class DemoModel:
                         f"  - Status: {data.get('status')}"
                     )
 
+                    for label in data.get("price_labels", []):
+                        lines.append(f"  - {label}")
+
                     missing = data.get("missing_prices", [])
+                    unverified = data.get("unverified_prices", [])
                     unknown = data.get("unknown_expenses", [])
 
                     if missing:
                         lines.append(
                             f"  - Missing admission prices: "
                             f"{'; '.join(missing)}"
+                        )
+
+                    if unverified:
+                        lines.append(
+                            f"  - Unverified admission estimates: "
+                            f"{'; '.join(unverified)}"
                         )
 
                     if unknown:
@@ -470,7 +505,7 @@ class DemoModel:
                     if not data.get("within_budget_confirmed"):
                         lines.append(
                             "  - Affordability is NOT confirmed; "
-                            "additional costs may apply."
+                            "missing/unverified prices keep this incomplete."
                         )
 
                 if data.get("conflicts"):

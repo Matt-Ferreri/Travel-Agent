@@ -343,6 +343,10 @@ class TravelBaselineTests(unittest.TestCase):
         self.assertEqual(incomplete["status"], "incomplete_estimate")
         self.assertFalse(incomplete["within_budget_confirmed"])
         self.assertIn("transportation_usd", incomplete["unknown_expenses"])
+        self.assertIn("MFA", incomplete["unverified_prices"])
+        self.assertTrue(
+            any("estimate (unverified)" in label for label in incomplete["price_labels"])
+        )
 
         over = validate_budget(
             attractions=[{"name": "MFA", "estimated_cost_usd": 32, "child_cost_usd": 0}],
@@ -354,6 +358,58 @@ class TravelBaselineTests(unittest.TestCase):
             accommodation_usd=0,
         )
         self.assertEqual(over["status"], "over_budget")
+        self.assertFalse(over["within_budget_confirmed"])
+        self.assertIn("MFA", over["unverified_prices"])
+
+    def test_validate_budget_requires_verified_prices(self):
+        unverified = validate_budget(
+            attractions=[{"name": "MFA", "estimated_cost_usd": 32}],
+            budget_usd=200,
+            adults=2,
+            children=0,
+            transportation_usd=0,
+            food_usd=0,
+            accommodation_usd=0,
+        )
+        self.assertEqual(unverified["status"], "incomplete_estimate")
+        self.assertFalse(unverified["within_budget_confirmed"])
+        self.assertEqual(unverified["known_total_usd"], 64)
+        self.assertEqual(unverified["verified_admission_total_usd"], 0)
+
+        missing = validate_budget(
+            attractions=[{"name": "Unknown Gallery", "estimated_cost_usd": None}],
+            budget_usd=200,
+            adults=1,
+            children=0,
+            transportation_usd=0,
+            food_usd=0,
+            accommodation_usd=0,
+        )
+        self.assertEqual(missing["status"], "incomplete_estimate")
+        self.assertIn("Unknown Gallery", missing["missing_prices"])
+        self.assertTrue(
+            any("price unknown" in label for label in missing["price_labels"])
+        )
+
+        verified = validate_budget(
+            attractions=[{
+                "name": "MFA",
+                "estimated_cost_usd": 32,
+                "price_verified": True,
+            }],
+            budget_usd=200,
+            adults=2,
+            children=0,
+            transportation_usd=0,
+            food_usd=0,
+            accommodation_usd=0,
+        )
+        self.assertEqual(verified["status"], "within_budget")
+        self.assertTrue(verified["within_budget_confirmed"])
+        self.assertEqual(verified["verified_admission_total_usd"], 64)
+        self.assertTrue(
+            any("price verified" in label for label in verified["price_labels"])
+        )
 
     def test_validate_schedule_overlap_and_hours(self):
         result = validate_schedule(

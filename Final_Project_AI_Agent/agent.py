@@ -344,16 +344,25 @@ def _compact_tool_observation(result: dict[str, Any], max_places: int = 8) -> di
         return {
             "budget_usd": result.get("budget_usd"),
             "known_total_usd": result.get("known_total_usd"),
+            "verified_known_total_usd": result.get(
+                "verified_known_total_usd"
+            ),
             "remaining_usd": result.get("remaining_usd"),
             "admission_total_usd": result.get("admission_total_usd"),
+            "verified_admission_total_usd": result.get(
+                "verified_admission_total_usd"
+            ),
             "status": result.get("status"),
             "estimate_complete": result.get("estimate_complete"),
             "within_budget_confirmed": result.get(
                 "within_budget_confirmed"
             ),
+            "price_labels": result.get("price_labels", [])[:12],
             "missing_prices": result.get("missing_prices", []),
+            "unverified_prices": result.get("unverified_prices", []),
             "unknown_expenses": result.get("unknown_expenses", []),
             "attraction_costs": result.get("attraction_costs", [])[:8],
+            "note": result.get("note"),
         }
 
     # Preserve schedule validation results for the LLM.
@@ -391,6 +400,18 @@ def _compact_tool_observation(result: dict[str, Any], max_places: int = 8) -> di
         for place in list(result.get("places") or [])[:max_places]:
             if not isinstance(place, dict):
                 continue
+            price_verified = bool(
+                (place.get("verification") or {}).get(
+                    "price_verified", False
+                )
+            )
+            cost = place.get("estimated_cost_usd")
+            if cost is None:
+                price_label = "price unknown"
+            elif price_verified:
+                price_label = f"price verified ${cost}"
+            else:
+                price_label = f"price estimate (unverified) ${cost}"
             places_out.append(
                 {
                     "name": place.get("name"),
@@ -398,15 +419,16 @@ def _compact_tool_observation(result: dict[str, Any], max_places: int = 8) -> di
                     "category": place.get("category"),
                     "lat": place.get("lat"),
                     "lon": place.get("lon"),
-                    "estimated_cost_usd": place.get("estimated_cost_usd"),
+                    "estimated_cost_usd": cost,
+                    "child_cost_usd": place.get("child_cost_usd"),
+                    "price_verified": price_verified,
+                    "price_label": price_label,
                     "hours": place.get("hours"),
                     "verification": {
                         "hours_verified": (
                             place.get("verification") or {}
                         ).get("hours_verified", False),
-                        "price_verified": (
-                            place.get("verification") or {}
-                        ).get("price_verified", False),
+                        "price_verified": price_verified,
                         "operating_status": (
                             place.get("verification") or {}
                         ).get("operating_status", "assumed_operating"),
