@@ -100,6 +100,10 @@ def run_agent(prompt: str, profile: dict | None = None, model: Any = None, max_s
         )
 
     messages = [{"role": "user", "content": "\n\n".join(user_parts)}]
+    # Lock the first destination city seen on weather/attractions; block later city pivots
+    # after empty/error attractions (common failure: Chicago empty → Boston fixture).
+    destination_city_lock: str | None = None
+    attractions_gap_cities: set[str] = set()
     events: list[dict[str, Any]] = [
         {
             "event": "run_start",
@@ -237,9 +241,27 @@ def run_agent(prompt: str, profile: dict | None = None, model: Any = None, max_s
                         raise ValueError("tool arguments must be an object")
                     arguments = _apply_resolved_dates(name, arguments, date_resolution)
                     arguments = _apply_transport_prefs(name, arguments, context)
+                    arguments, city_lock_error = _enforce_city_lock(
+                        name,
+                        arguments,
+                        destination_city_lock=destination_city_lock,
+                        attractions_gap_cities=attractions_gap_cities,
+                    )
                     record["input_summary"] = {k: arguments[k] for k in list(arguments)[:8]}
-                    result = execute_tool(name, arguments)
-                    record["status"] = "ok"
+                    if city_lock_error:
+                        result = city_lock_error
+                        record["status"] = "error"
+                        record["city_lock"] = "blocked_city_pivot"
+                    else:
+                        result = execute_tool(name, arguments)
+                        record["status"] = "ok"
+                        destination_city_lock, attractions_gap_cities = _update_city_lock_state(
+                            name,
+                            arguments,
+                            result,
+                            destination_city_lock=destination_city_lock,
+                            attractions_gap_cities=attractions_gap_cities,
+                        )
                 except (ValueError, TypeError, KeyError, FileNotFoundError, json.JSONDecodeError, RuntimeError) as e:
                     result = {"error": str(e)}
                     record["status"] = "error"
@@ -334,10 +356,111 @@ def _finalize(
     }
 
 
+_CITY_LOCK_TOOLS = {
+    "weather_subagent",
+    "attractions_subagent",
+    "transit_subagent",
+    "mcp_get_weather",
+    "get_weather",
+    "lookup_places",
+    "plan_transit_route",
+}
+
+
+def _norm_city(value: Any) -> str:
+    return str(value or "").strip().lower()
+
+
+def _enforce_city_lock(
+    tool_name: str,
+    arguments: dict[str, Any],
+    *,
+    destination_city_lock: str | None,
+    attractions_gap_cities: set[str],
+) -> tuple[dict[str, Any], dict[str, Any] | None]:
+    """Block destination city pivots after empty/error attractions for the locked city."""
+    if tool_name not in _CITY_LOCK_TOOLS:
+        return arguments, None
+    city = _norm_city(arguments.get("city"))
+    if not city or not destination_city_lock:
+        return arguments, None
+    if city == destination_city_lock:
+        return arguments, None
+    if destination_city_lock not in attractions_gap_cities:
+        return arguments, None
+    if tool_name not in {
+        "attractions_subagent",
+        "transit_subagent",
+        "lookup_places",
+        "plan_transit_route",
+    }:
+        return arguments, None
+    return arguments, {
+        "error": "city_lock_blocked",
+        "reason": (
+            f"Attractions were empty/unavailable for '{destination_city_lock}'. "
+            f"Do not switch to '{city}'. Report the gap for '{destination_city_lock}' "
+            "instead of planning another city."
+        ),
+        "locked_city": destination_city_lock,
+        "attempted_city": city,
+        "tool": tool_name,
+        "city_lock": True,
+    }
+
+
+def _update_city_lock_state(
+    tool_name: str,
+    arguments: dict[str, Any],
+    result: dict[str, Any],
+    *,
+    destination_city_lock: str | None,
+    attractions_gap_cities: set[str],
+) -> tuple[str | None, set[str]]:
+    city = _norm_city(arguments.get("city")) or _norm_city(
+        result.get("city") if isinstance(result, dict) else ""
+    )
+    lock = destination_city_lock
+    gaps = set(attractions_gap_cities)
+    if city and lock is None and tool_name in {
+        "weather_subagent",
+        "attractions_subagent",
+        "mcp_get_weather",
+        "get_weather",
+        "lookup_places",
+    }:
+        lock = city
+    if tool_name in {"attractions_subagent", "lookup_places"} and city and isinstance(result, dict):
+        count = result.get("count")
+        places = result.get("places")
+        empty = (isinstance(count, int) and count == 0) or (
+            isinstance(places, list) and len(places) == 0
+        )
+        errored = result.get("status") == "error" or bool(result.get("error"))
+        if empty or errored:
+            gaps.add(city)
+            if lock is None:
+                lock = city
+    return lock, gaps
+
+
 def _compact_tool_observation(result: dict[str, Any], max_places: int = 8) -> dict[str, Any]:
     """Shrink tool payloads before sending them back to the LLM (Groq 413 protection)."""
     if not isinstance(result, dict):
         return {"value": str(result)[:500]}
+
+    if result.get("error") == "city_lock_blocked" or result.get("city_lock") is True:
+        return {
+            "error": result.get("error"),
+            "reason": result.get("reason"),
+            "locked_city": result.get("locked_city"),
+            "attempted_city": result.get("attempted_city"),
+            "city_lock": True,
+            "instruction": (
+                "Stay on the locked city. Tell the user attractions are unavailable "
+                "there; do not plan a different city."
+            ),
+        }
 
     # Preserve budget validation results for the LLM.
     if "budget_usd" in result and "known_total_usd" in result:
@@ -463,11 +586,18 @@ def _compact_tool_observation(result: dict[str, Any], max_places: int = 8) -> di
                     "is_synthetic": place.get("is_synthetic"),
                 }
             )
-        return {
+        count = result.get("count", len(places_out))
+        empty_or_error = (
+            result.get("status") == "error"
+            or bool(result.get("error"))
+            or (isinstance(count, int) and count == 0)
+            or len(places_out) == 0
+        )
+        out = {
             "subagent": result.get("subagent", "attractions"),
             "status": result.get("status", "ok"),
             "city": result.get("city"),
-            "count": result.get("count", len(places_out)),
+            "count": count,
             "mode": result.get("mode"),
             "is_fixture": result.get("is_fixture"),
             "places": places_out,
@@ -477,6 +607,13 @@ def _compact_tool_observation(result: dict[str, Any], max_places: int = 8) -> di
             "error": result.get("error"),
             "tool_used": result.get("tool_used"),
         }
+        if empty_or_error:
+            locked = result.get("city") or "the requested city"
+            out["city_lock"] = (
+                f"No usable attractions for {locked}. Report this gap and do not "
+                "call attractions/transit for a different city."
+            )
+        return out
 
     if result.get("subagent") == "transit" or "routes" in result:
         routes_out = []
